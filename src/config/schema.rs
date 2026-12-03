@@ -80,6 +80,7 @@ pub struct InputConfig {
     pub numlock_by_default: bool,
     pub sensitivity: f64,
     pub accel_profile: String,
+    pub natural_scroll: bool,
     pub touchpad: TouchpadConfig,
 }
 
@@ -94,6 +95,7 @@ impl Default for InputConfig {
             numlock_by_default: true,
             sensitivity: 0.0,
             accel_profile: "flat".to_string(),
+            natural_scroll: false,
             touchpad: TouchpadConfig::default(),
         }
     }

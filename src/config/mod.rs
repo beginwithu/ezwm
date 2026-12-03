@@ -712,6 +712,8 @@ gaps_in = 4
 
         let loaded = load_from_file(&cfg_path).unwrap();
         assert_eq!(loaded.general.gaps_in, 5);
+        assert!(!loaded.input.natural_scroll);
+        assert!(loaded.input.touchpad.natural_scroll);
         assert_eq!(loaded.watched_files.len(), 1);
 
         let _ = fs::remove_dir_all(&dir);

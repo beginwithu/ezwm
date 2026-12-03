@@ -54,6 +54,7 @@ repeat_delay       = 250
 numlock_by_default = true
 sensitivity        = 0.0
 accel_profile      = "flat"
+natural_scroll     = false
 touchpad           = { natural_scroll = true, clickfinger_behavior = true, scroll_factor = 0.4, disable_while_typing = false, tap_to_click = true }
 
 [monitors]

@@ -55,9 +55,9 @@ impl ConfigWatcher {
         self.watched_dirs.clear();
 
         let mut dir_map: HashMap<PathBuf, HashSet<Vec<u8>>> = HashMap::new();
-        for file in files {
+        let mut insert_file = |file: &Path| {
             let Some(name) = file.file_name() else {
-                continue;
+                return;
             };
             let dir = file
                 .parent()
@@ -68,6 +68,14 @@ impl ConfigWatcher {
                 .entry(dir)
                 .or_default()
                 .insert(name.as_bytes().to_vec());
+        };
+        for file in files {
+            insert_file(file);
+            if let Ok(canon) = file.canonicalize() {
+                if canon != *file {
+                    insert_file(&canon);
+                }
+            }
         }
 
         for (dir, names) in dir_map {
@@ -92,12 +100,15 @@ impl ConfigWatcher {
     }
 
     fn drain_matching_events(&self) -> io::Result<bool> {
+        #[repr(align(8))]
+        struct AlignedBuf([u8; 4096]);
+
         let raw_fd = self.raw_fd;
-        let mut buf = [0u8; 4096];
+        let mut buf = AlignedBuf([0u8; 4096]);
         let mut matched = false;
 
         loop {
-            let n = unsafe { libc::read(raw_fd, buf.as_mut_ptr().cast(), buf.len()) };
+            let n = unsafe { libc::read(raw_fd, buf.0.as_mut_ptr().cast(), buf.0.len()) };
             if n < 0 {
                 let err = io::Error::last_os_error();
                 if err.kind() == io::ErrorKind::WouldBlock {
@@ -114,7 +125,11 @@ impl ConfigWatcher {
             let header_size = std::mem::size_of::<libc::inotify_event>();
 
             while offset + header_size <= total {
-                let ev = unsafe { &*(buf.as_ptr().add(offset) as *const libc::inotify_event) };
+                let ev = unsafe {
+                    std::ptr::read_unaligned(
+                        buf.0.as_ptr().add(offset).cast::<libc::inotify_event>(),
+                    )
+                };
                 let name_len = ev.len as usize;
                 let next_offset = offset + header_size + name_len;
                 if next_offset > total {
@@ -123,9 +138,11 @@ impl ConfigWatcher {
 
                 if name_len > 0 {
                     if let Some(names) = self.watched_dirs.get(&ev.wd) {
-                        let name_ptr = unsafe { buf.as_ptr().add(offset + header_size) };
-                        let cstr = unsafe { CStr::from_ptr(name_ptr.cast()) };
-                        let bytes = OsStr::from_bytes(cstr.to_bytes()).as_bytes();
+                        let name_slice = &buf.0[offset + header_size..next_offset];
+                        let bytes = match CStr::from_bytes_until_nul(name_slice) {
+                            Ok(cstr) => OsStr::from_bytes(cstr.to_bytes()).as_bytes(),
+                            Err(_) => name_slice,
+                        };
                         if names.contains(bytes) {
                             matched = true;
                         }
@@ -171,5 +188,50 @@ impl EventSource for ConfigWatcher {
 
     fn unregister(&mut self, poll: &mut Poll) -> smithay::reexports::calloop::Result<()> {
         self.source.unregister(poll)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ezwm_watcher_{label}_{}_{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn detects_direct_write_and_atomic_rename_saves() {
+        let dir = unique_temp_dir("saves");
+        let cfg = dir.join("ezwm.toml");
+        fs::write(&cfg, "include = []\n").unwrap();
+
+        let watcher = ConfigWatcher::new(std::slice::from_ref(&cfg)).unwrap();
+
+        // Unrelated sibling file should not trigger reload.
+        fs::write(dir.join("other.toml"), "ignored = true\n").unwrap();
+        assert!(!watcher.drain_matching_events().unwrap());
+
+        // Direct in-place write should trigger reload.
+        fs::write(&cfg, "[general]\ngaps_in = 8\n").unwrap();
+        assert!(watcher.drain_matching_events().unwrap());
+
+        // Atomic temp-file rename (vim/nano/vscode save style) should trigger reload.
+        let tmp = dir.join(".ezwm.toml.tmp");
+        fs::write(&tmp, "[general]\ngaps_in = 12\n").unwrap();
+        fs::rename(&tmp, &cfg).unwrap();
+        assert!(watcher.drain_matching_events().unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

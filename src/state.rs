@@ -349,6 +349,40 @@ impl EzwmState {
         self.relayout();
     }
 
+    pub fn apply_monitor_layout_from_config(&mut self) {
+        let outputs = self.outputs.clone();
+        for output in outputs {
+            let name = output.name();
+            let current_loc = self
+                .space
+                .output_geometry(&output)
+                .map(|g| g.loc)
+                .unwrap_or_else(|| Point::from((0, 0)));
+
+            let (loc, scale) = if let Some(mcfg) = self.config.monitors.get(&name) {
+                let loc = mcfg
+                    .position
+                    .as_deref()
+                    .and_then(parse_monitor_position)
+                    .map(Point::from)
+                    .unwrap_or(current_loc);
+                let scale = if mcfg.scale > 0.0 { mcfg.scale } else { 1.0 };
+                (loc, scale)
+            } else {
+                (current_loc, 1.0)
+            };
+
+            output.change_current_state(
+                None,
+                None,
+                Some(OutputScale::Fractional(scale)),
+                Some(loc),
+            );
+            self.space.map_output(&output, loc);
+            layer_map_for_output(&output).arrange();
+        }
+    }
+
     pub fn output_by_name(&self, name: &str) -> Option<&Output> {
         self.outputs.iter().find(|o| o.name() == name)
     }
@@ -519,7 +553,9 @@ impl EzwmState {
                     rules = self.config.window_rules.len(),
                     "hot-reloaded ezwm.toml"
                 );
+                self.apply_monitor_layout_from_config();
                 self.relayout();
+                self.needs_redraw = true;
                 Some(watched)
             }
             Err(err) => {

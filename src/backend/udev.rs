@@ -1,7 +1,7 @@
 //! Native hardware Wayland compositor backend using `libseat`, `udev`, DRM/KMS,
 //! GBM, EGL (`GlesRenderer`), and `libinput`, with Direct Scanout enabled via `DrmCompositor`.
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Instant};
 
 use anyhow::{anyhow, Context, Result};
 use smithay::{
@@ -35,7 +35,7 @@ use smithay::{
         rustix::fs::OFlags,
         wayland_server::{backend::GlobalId, Display},
     },
-    utils::{DeviceFd, Point, Size, Transform},
+    utils::{DeviceFd, Point, Transform},
     wayland::socket::ListeningSocketSource,
 };
 use tracing::{debug, error, info, warn};
@@ -77,6 +77,7 @@ struct UdevData {
     display: Display<EzwmState>,
     session: LibSeatSession,
     libinput_ctx: Libinput,
+    input_devices: Vec<libinput::Device>,
     gpu: Option<GpuState>,
     gpu_dev_id: Option<libc::dev_t>,
     active: bool,
@@ -86,6 +87,7 @@ struct UdevData {
 crate::delegate_backend_xwayland!(UdevData);
 
 pub fn run(config_override: Option<PathBuf>) -> Result<()> {
+    let boot_start = Instant::now();
     let (config, config_path) = load_config(config_override.as_deref())?;
 
     let mut event_loop: EventLoop<UdevData> =
@@ -143,6 +145,7 @@ pub fn run(config_override: Option<PathBuf>) -> Result<()> {
         display,
         session,
         libinput_ctx,
+        input_devices: Vec::new(),
         gpu: None,
         gpu_dev_id: None,
         active: true,
@@ -163,7 +166,9 @@ pub fn run(config_override: Option<PathBuf>) -> Result<()> {
         match ConfigWatcher::new(&watch_paths) {
             Ok(watcher) => {
                 if let Err(err) = loop_handle.insert_source(watcher, |(), _, data: &mut UdevData| {
-                    let _ = data.state.reload_config();
+                    if data.state.reload_config().is_some() {
+                        apply_config_reload(data);
+                    }
                 }) {
                     warn!(?err, "failed to register config watcher in calloop");
                 }
@@ -231,7 +236,7 @@ pub fn run(config_override: Option<PathBuf>) -> Result<()> {
                     error!(?err, "failed to resume libinput");
                 }
                 if let Some(gpu) = &mut data.gpu {
-                    if let Err(err) = gpu.drm.activate(true) {
+                    if let Err(err) = gpu.drm.activate(false) {
                         error!(?err, "failed to reactivate DRM device");
                     }
                     for surf in gpu.surfaces.values_mut() {
@@ -250,8 +255,17 @@ pub fn run(config_override: Option<PathBuf>) -> Result<()> {
     // Register libinput event source.
     loop_handle
         .insert_source(libinput_backend, |mut event, _, data: &mut UdevData| {
-            if let InputEvent::DeviceAdded { ref mut device } = event {
-                configure_libinput_device(device, &data.state.config.input);
+            match &mut event {
+                InputEvent::DeviceAdded { device } => {
+                    configure_libinput_device(device, &data.state.config.input);
+                    if !data.input_devices.contains(device) {
+                        data.input_devices.push(device.clone());
+                    }
+                }
+                InputEvent::DeviceRemoved { device } => {
+                    data.input_devices.retain(|d| d != device);
+                }
+                _ => {}
             }
             process_input_event(&mut data.state, event);
 
@@ -272,7 +286,7 @@ pub fn run(config_override: Option<PathBuf>) -> Result<()> {
             UdevEvent::Changed { device_id } => {
                 if data.gpu_dev_id == Some(device_id) {
                     info!("DRM hotplug event detected, rescanning connectors");
-                    rescan_connectors(data);
+                    rescan_connectors(data, true);
                 }
             }
             UdevEvent::Added { device_id, path } => {
@@ -284,16 +298,7 @@ pub fn run(config_override: Option<PathBuf>) -> Result<()> {
         })
         .map_err(|e| anyhow!("failed to insert udev backend: {e}"))?;
 
-    #[cfg(feature = "xwayland")]
-    crate::handlers::xwayland::setup_xwayland(&mut data, &loop_handle);
-
-    data.state.run_exec_once();
-    info!(
-        "ezwm (udev/DRM) ready! WAYLAND_DISPLAY={}",
-        socket_name.to_string_lossy()
-    );
-
-    // Render initial frames on all connected outputs before entering blocking epoll wait.
+    // Render initial frames immediately before spawning XWayland or exec_once apps.
     if data.active {
         if data.state.needs_redraw {
             if let Some(gpu) = &mut data.gpu {
@@ -308,6 +313,16 @@ pub fn run(config_override: Option<PathBuf>) -> Result<()> {
             error!(?err, "initial flush_clients error");
         }
     }
+
+    #[cfg(feature = "xwayland")]
+    crate::handlers::xwayland::setup_xwayland(&mut data, &loop_handle);
+
+    data.state.run_exec_once();
+    info!(
+        elapsed_ms = boot_start.elapsed().as_millis(),
+        "ezwm (udev/DRM) ready! WAYLAND_DISPLAY={}",
+        socket_name.to_string_lossy()
+    );
 
     event_loop.run(None, &mut data, |data| {
         if let Err(err) = data.display.dispatch_clients(&mut data.state) {
@@ -353,8 +368,10 @@ fn init_gpu(
     let drm_fd = DrmDeviceFd::new(DeviceFd::from(fd));
     let dev_id = DrmNode::from_path(path).ok().map(|n| n.dev_id());
 
+    // Pass disable_connectors = false to avoid a redundant blank-then-modeset
+    // cycle that triggers `Flip event timeout on head 0` stalls on nvidia-drm.
     let (drm, drm_notifier) =
-        DrmDevice::new(drm_fd.clone(), true).context("failed to initialize DrmDevice")?;
+        DrmDevice::new(drm_fd.clone(), false).context("failed to initialize DrmDevice")?;
     let gbm = GbmDevice::new(drm_fd).context("failed to initialize GbmDevice")?;
 
     let egl_display = unsafe { EGLDisplay::new(gbm.clone()) }
@@ -397,11 +414,11 @@ fn init_gpu(
         surfaces: HashMap::new(),
     });
 
-    rescan_connectors(data);
+    rescan_connectors(data, false);
     Ok(())
 }
 
-fn rescan_connectors(data: &mut UdevData) {
+fn rescan_connectors(data: &mut UdevData, force_probe: bool) {
     let Some(gpu) = &mut data.gpu else {
         return;
     };
@@ -413,7 +430,7 @@ fn rescan_connectors(data: &mut UdevData) {
     // Remove disconnected connectors first.
     let mut connected_connectors = Vec::new();
     for &conn_handle in res_handles.connectors() {
-        if let Ok(info) = gpu.drm.get_connector(conn_handle, true) {
+        if let Ok(info) = gpu.drm.get_connector(conn_handle, force_probe) {
             if info.state() == connector::State::Connected {
                 connected_connectors.push((conn_handle, info));
             }
@@ -495,6 +512,7 @@ fn rescan_connectors(data: &mut UdevData) {
         let exporter = GbmFramebufferExporter::new(gpu.gbm.clone(), None);
         let color_formats = [Fourcc::Argb8888, Fourcc::Xrgb8888];
 
+        let cursor_size = gpu.drm.cursor_size();
         let compositor = match DrmCompositor::new(
             &output,
             surface,
@@ -503,7 +521,7 @@ fn rescan_connectors(data: &mut UdevData) {
             exporter,
             color_formats,
             renderer_formats.clone(),
-            Size::from((64, 64)),
+            cursor_size,
             Some(gpu.gbm.clone()),
         ) {
             Ok(c) => c,
@@ -558,6 +576,62 @@ fn rescan_connectors(data: &mut UdevData) {
     data.state.needs_redraw = true;
 }
 
+fn apply_config_reload(data: &mut UdevData) {
+    // 1. Re-apply libinput settings to all currently attached pointer/touchpad devices.
+    for device in &mut data.input_devices {
+        configure_libinput_device(device, &data.state.config.input);
+    }
+
+    // 2. Re-apply DRM monitor modes (resolution / refresh rate Hz) live.
+    let mut mode_changed = false;
+    if let Some(gpu) = &mut data.gpu {
+        for surf in gpu.surfaces.values_mut() {
+            let output_name = surf.output.name();
+            let Ok(conn_info) = gpu.drm.get_connector(surf.connector, false) else {
+                continue;
+            };
+            let Some(desired_drm_mode) =
+                select_connector_mode(&conn_info, data.state.config.monitors.get(&output_name))
+            else {
+                continue;
+            };
+            let desired_wl_mode = OutputMode::from(desired_drm_mode);
+            if surf.output.current_mode() == Some(desired_wl_mode) {
+                continue;
+            }
+
+            match surf.compositor.use_mode(desired_drm_mode) {
+                Ok(()) => {
+                    surf.output
+                        .change_current_state(Some(desired_wl_mode), None, None, None);
+                    surf.needs_redraw = true;
+                    mode_changed = true;
+                    info!(
+                        output = %output_name,
+                        w = desired_wl_mode.size.w,
+                        h = desired_wl_mode.size.h,
+                        refresh_mhz = desired_wl_mode.refresh,
+                        "applied new DRM monitor mode on config reload"
+                    );
+                }
+                Err(err) => {
+                    warn!(
+                        output = %output_name,
+                        ?err,
+                        "failed to apply new DRM monitor mode on config reload"
+                    );
+                }
+            }
+        }
+    }
+
+    if mode_changed {
+        data.state.apply_monitor_layout_from_config();
+        data.state.relayout();
+    }
+    data.state.needs_redraw = true;
+}
+
 fn select_connector_mode(
     conn_info: &connector::Info,
     cfg: Option<&crate::config::MonitorConfig>,
@@ -565,12 +639,33 @@ fn select_connector_mode(
     let modes = conn_info.modes();
     if let Some(mcfg) = cfg {
         if let Some(mode_str) = &mcfg.mode {
-            if let Some((w, h, hz)) = parse_mode_str(mode_str) {
-                if let Some(m) = modes.iter().find(|m| {
-                    let (mw, mh) = m.size();
-                    let mhz = (m.vrefresh() as i32 - hz).abs();
-                    mw as i32 == w && mh as i32 == h && (hz == 0 || mhz <= 2)
-                }) {
+            if let Some((w, h, target_hz)) = parse_mode_str(mode_str) {
+                let best = modes
+                    .iter()
+                    .filter(|m| {
+                        let (mw, mh) = m.size();
+                        mw as i32 == w && mh as i32 == h
+                    })
+                    .filter(|m| {
+                        if target_hz <= 0.0 {
+                            return true;
+                        }
+                        let mode_hz = OutputMode::from(**m).refresh as f32 / 1000.0;
+                        (mode_hz - target_hz).abs() <= 2.0
+                    })
+                    .min_by(|a, b| {
+                        let ha = OutputMode::from(**a).refresh as f32 / 1000.0;
+                        let hb = OutputMode::from(**b).refresh as f32 / 1000.0;
+                        if target_hz <= 0.0 {
+                            hb.partial_cmp(&ha).unwrap_or(std::cmp::Ordering::Equal)
+                        } else {
+                            (ha - target_hz)
+                                .abs()
+                                .partial_cmp(&(hb - target_hz).abs())
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        }
+                    });
+                if let Some(m) = best {
                     return Some(*m);
                 }
             }
@@ -584,10 +679,10 @@ fn select_connector_mode(
         .copied()
 }
 
-fn parse_mode_str(s: &str) -> Option<(i32, i32, i32)> {
+fn parse_mode_str(s: &str) -> Option<(i32, i32, f32)> {
     let (res, hz) = match s.split_once('@') {
-        Some((r, h)) => (r, h.trim().parse::<f32>().ok()?.round() as i32),
-        None => (s, 0),
+        Some((r, h)) => (r, h.trim().parse::<f32>().ok()?),
+        None => (s, 0.0),
     };
     let (w, h) = res.split_once('x')?;
     Some((w.trim().parse().ok()?, h.trim().parse().ok()?, hz))
@@ -649,6 +744,8 @@ fn render_all_outputs(data: &mut UdevData) {
 }
 
 fn configure_libinput_device(device: &mut libinput::Device, cfg: &InputConfig) {
+    let is_touchpad = device.config_tap_finger_count() > 0;
+
     if device.config_accel_is_available() {
         let profile = if cfg.accel_profile.eq_ignore_ascii_case("flat") {
             AccelProfile::Flat
@@ -658,21 +755,31 @@ fn configure_libinput_device(device: &mut libinput::Device, cfg: &InputConfig) {
         let _ = device.config_accel_set_profile(profile);
         let _ = device.config_accel_set_speed(cfg.sensitivity.clamp(-1.0, 1.0));
     }
-    if device.config_tap_finger_count() > 0 {
+
+    if is_touchpad {
         let _ = device.config_tap_set_enabled(cfg.touchpad.tap_to_click);
-    }
-    if device.config_scroll_has_natural_scroll() {
-        let _ = device.config_scroll_set_natural_scroll_enabled(cfg.touchpad.natural_scroll);
-    }
-    if device.config_dwt_is_available() {
-        let _ = device.config_dwt_set_enabled(cfg.touchpad.disable_while_typing);
-    }
-    if cfg.touchpad.clickfinger_behavior
-        && device
-            .config_click_methods()
-            .contains(&ClickMethod::Clickfinger)
-    {
-        let _ = device.config_click_set_method(ClickMethod::Clickfinger);
+        if device.config_scroll_has_natural_scroll() {
+            let _ = device.config_scroll_set_natural_scroll_enabled(cfg.touchpad.natural_scroll);
+        }
+        if device.config_dwt_is_available() {
+            let _ = device.config_dwt_set_enabled(cfg.touchpad.disable_while_typing);
+        }
+        if cfg.touchpad.clickfinger_behavior
+            && device
+                .config_click_methods()
+                .contains(&ClickMethod::Clickfinger)
+        {
+            let _ = device.config_click_set_method(ClickMethod::Clickfinger);
+        } else if !cfg.touchpad.clickfinger_behavior
+            && device
+                .config_click_methods()
+                .contains(&ClickMethod::ButtonAreas)
+        {
+            let _ = device.config_click_set_method(ClickMethod::ButtonAreas);
+        }
+    } else if device.config_scroll_has_natural_scroll() {
+        // Keep regular mouse wheel direction independent from touchpad natural scrolling.
+        let _ = device.config_scroll_set_natural_scroll_enabled(cfg.natural_scroll);
     }
 }
 
