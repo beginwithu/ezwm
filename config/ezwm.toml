@@ -16,9 +16,6 @@ include = [
 
 exec_once = [
   # "waybar",
-  # "swaybg -i ~/Pictures/wallpaper.png -m fill",
-  # "wl-paste --type text --watch cliphist store",
-  # "wl-paste --type image --watch cliphist store",
 ]
 
 [vars]
