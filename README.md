@@ -1,4 +1,4 @@
-# ezwm
+# EZWM
 
 A Wayland tiling window manager written in Rust on top of Smithay 0.7. It uses a dwindle layout, independent workspaces per monitor, a single TOML configuration file at `~/.config/ezwm/ezwm.toml` with optional `include` splitting, and hot-reload through Linux `inotify`.
 
