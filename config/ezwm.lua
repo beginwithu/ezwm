@@ -4,11 +4,6 @@
 -- Saving this file (or any included file) hot-reloads settings live.
 -- The Lua VM is dropped immediately after loading (0 bytes runtime overhead).
 
-local terminal        = "foot"
-local file_manager    = "nautilus"
-local browser         = "brave-origin"
-local browser_private = "brave-origin --incognito"
-
 return {
   -- --------------------------------------------------------------------------
   -- Startup and environment
@@ -114,6 +109,12 @@ return {
   -- --------------------------------------------------------------------------
   -- Keybindings
   -- --------------------------------------------------------------------------
+
+  local terminal        = "foot"
+  local file_manager    = "nautilus" 
+  local browser         = "brave-origin"
+  local browser_private = "brave-origin --incognito"
+  
   binds = {
     -- Applications
     ["SUPER + RETURN"]          = "exec " .. terminal,
