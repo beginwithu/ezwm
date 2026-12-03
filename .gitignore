@@ -1,2 +1,31 @@
-/target
+# Rust / Cargo build artifacts
+# Cargo.lock is tracked intentionally for reproducible binary builds.
+/target/
+**/*.rs.bk
+*.pdb
+
+# Logs, crash dumps, and profiling outputs
 *.log
+core
+core.*
+vgcore.*
+perf.data
+perf.data.old
+flamegraph.svg
+
+# Local environment and packaging outputs
+.env
+.env.*
+.direnv/
+/result
+/result-*
+
+# Editor and OS files
+.vscode/
+.idea/
+.zed/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
