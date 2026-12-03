@@ -159,7 +159,7 @@ pub struct EzwmState {
     suppress_maximize: HashSet<WindowId>,
 
     pub workspaces: WorkspaceManager,
-    visible_borders_by_output: HashMap<String, Vec<WindowId>>,
+    visible_borders_by_output: HashMap<String, HashSet<WindowId>>,
     pub focused_window: Option<WindowId>,
     pub focused_layer: Option<WlSurface>,
     pub suppressed_keys: HashSet<Keycode>,
@@ -973,6 +973,7 @@ impl EzwmState {
         }
 
         if let Some(id) = target {
+            let mut restack_output: Option<String> = None;
             if let Some((out_name, ws_id)) = self.workspaces.find_window(id) {
                 self.active_output = out_name.clone();
                 let ws = self
@@ -982,11 +983,11 @@ impl EzwmState {
                 ws.last_focused = Some(id);
                 if ws.is_floating(id) {
                     ws.raise_floating(id);
+                    restack_output = Some(out_name);
                 }
             }
             if let Some(win) = self.windows.get(&id) {
                 win.set_activated(true);
-                self.space.raise_element(win, true);
                 if changed {
                     if let Some(toplevel) = win.toplevel() {
                         toplevel.send_pending_configure();
@@ -995,6 +996,9 @@ impl EzwmState {
             }
             if let Some(border) = self.borders.get_mut(&id) {
                 border.set_color(self.config.active_border_color);
+            }
+            if let Some(out_name) = restack_output {
+                self.restack_output_windows(&out_name);
             }
         }
 
@@ -1114,10 +1118,10 @@ impl EzwmState {
             self.space.unmap_elem(&win);
         }
 
-        let mut border_order = Vec::with_capacity(placements.len());
+        let mut visible_borders = HashSet::with_capacity(placements.len());
         debug!(output = %output_name, count = placements.len(), ?area, "applying output relayout");
 
-        for p in placements {
+        for p in &placements {
             let Some(window) = self.windows.get(&p.id).cloned() else {
                 continue;
             };
@@ -1136,7 +1140,7 @@ impl EzwmState {
                 .or_insert_with(|| WindowBorder::new(border_color))
                 .update(p.outer_rect, effective_border, border_color);
             if effective_border > 0 {
-                border_order.push(p.id);
+                visible_borders.insert(p.id);
             }
 
             if let Some(toplevel) = window.toplevel() {
@@ -1182,38 +1186,63 @@ impl EzwmState {
             }
 
             self.space
-                .map_element(window, (inner_rect.x, inner_rect.y), is_focused);
+                .map_element(window, (inner_rect.x, inner_rect.y), false);
         }
 
         self.visible_borders_by_output
-            .insert(output_name.to_string(), border_order);
+            .insert(output_name.to_string(), visible_borders);
 
-        if let Some(focused_id) = self.focused_window {
-            if visible_ids.contains(&focused_id) {
-                if let Some(win) = self.windows.get(&focused_id) {
-                    self.space.raise_element(win, true);
-                }
+        // Enforce strict bottom-to-top Z-order: tiled -> floating (raised order) -> special -> fullscreen.
+        for p in &placements {
+            if let Some(win) = self.windows.get(&p.id) {
+                self.space.raise_element(win, false);
             }
         }
         self.needs_redraw = true;
     }
 
-    pub fn border_render_elements_for_output(
-        &self,
-        output_name: &str,
-        output_origin: Point<i32, Logical>,
-        scale: Scale<f64>,
-    ) -> Vec<SolidColorRenderElement> {
-        let Some(order) = self.visible_borders_by_output.get(output_name) else {
-            return Vec::new();
-        };
-        let mut out = Vec::with_capacity(order.len() * 4);
-        for id in order.iter().rev() {
-            if let Some(border) = self.borders.get(id) {
-                border.render_elements(output_origin, scale, &mut out);
+    /// Re-applies strict bottom-to-top stacking (tiled below floating, focused floating on top)
+    /// for `output_name` without reconfiguring client sizes.
+    fn restack_output_windows(&mut self, output_name: &str) {
+        let area = self.workspace_area_for_output(output_name);
+        let dcfg = self.config.dwindle_config();
+        let placements = self
+            .workspaces
+            .compute_visible_placements(output_name, area, &dcfg);
+        for p in &placements {
+            if let Some(win) = self.windows.get(&p.id) {
+                self.space.raise_element(win, false);
             }
         }
-        out
+        self.needs_redraw = true;
+    }
+
+    pub fn window_id_for_window(&self, window: &Window) -> Option<WindowId> {
+        window
+            .wl_surface()
+            .and_then(|s| self.surface_to_id.get(&s.id()).copied())
+    }
+
+    pub fn border_render_elements_for_window(
+        &self,
+        output_name: &str,
+        window: &Window,
+        output_origin: Point<i32, Logical>,
+        scale: Scale<f64>,
+        out: &mut Vec<SolidColorRenderElement>,
+    ) {
+        let Some(visible) = self.visible_borders_by_output.get(output_name) else {
+            return;
+        };
+        let Some(id) = self.window_id_for_window(window) else {
+            return;
+        };
+        if !visible.contains(&id) {
+            return;
+        }
+        if let Some(border) = self.borders.get(&id) {
+            border.render_elements(output_origin, scale, out);
+        }
     }
 
     pub fn send_frames_for_output(&self, output: &Output) {

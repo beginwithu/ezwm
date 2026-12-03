@@ -1,10 +1,22 @@
+# ==============================================================================
 # ezwm configuration (~/.config/ezwm/ezwm.toml)
-# Single-file default. Add paths to include = ["custom/binds.toml", ...] if you prefer split files.
+# ==============================================================================
+# Saving this file (or any included file) hot-reloads settings live.
+# Split into multiple files anytime by adding paths to `include`.
 
-include = []
+# ------------------------------------------------------------------------------
+# Startup and environment
+# ------------------------------------------------------------------------------
+
+include = [
+  # "custom/monitors.toml",
+  # "custom/binds.toml",
+  # "custom/rules.toml",
+]
 
 exec_once = [
-  # "noctalia",
+  # "waybar",
+  # "swaybg -i ~/Pictures/wallpaper.png -m fill",
   # "wl-paste --type text --watch cliphist store",
   # "wl-paste --type image --watch cliphist store",
 ]
@@ -16,25 +28,39 @@ browser         = "brave-origin"
 browser_private = "brave-origin --incognito"
 
 [env]
+# Cursor
 XCURSOR_SIZE                 = "24"
+
+# Toolkits and browsers
 GDK_BACKEND                  = "wayland,x11,*"
 QT_QPA_PLATFORM              = "wayland;xcb"
 QT_QPA_PLATFORMTHEME         = "gtk3"
 MOZ_ENABLE_WAYLAND           = "1"
 ELECTRON_OZONE_PLATFORM_HINT = "wayland"
 OZONE_PLATFORM               = "wayland"
+
+# Session identity
 XDG_SESSION_TYPE             = "wayland"
 XDG_CURRENT_DESKTOP          = "ezwm"
 XDG_SESSION_DESKTOP          = "ezwm"
 
+# ------------------------------------------------------------------------------
+# Appearance and layout
+# ------------------------------------------------------------------------------
+
 [general]
+# Layout and spacing (pixels)
 layout              = "dwindle"
 gaps_in             = 5
 gaps_out            = 10
+
+# Borders and background (#rrggbb or #rrggbbaa)
 border_size         = 2
 active_border       = "#aaadad"
 inactive_border     = "#595959aa"
 background          = "#11111b"
+
+# Behavior
 focus_follows_mouse = true
 resize_on_border    = false
 allow_tearing       = false
@@ -45,20 +71,42 @@ preserve_split      = true
 smart_split         = true
 default_split_ratio = 0.5
 
+# ------------------------------------------------------------------------------
+# Input
+# ------------------------------------------------------------------------------
+
 [input]
+# Keyboard
 kb_layout          = "us"
 kb_variant         = ""
 kb_options         = ""
 repeat_rate        = 40
 repeat_delay       = 250
 numlock_by_default = true
+
+# Mouse
 sensitivity        = 0.0
-accel_profile      = "flat"
-natural_scroll     = false
-touchpad           = { natural_scroll = true, clickfinger_behavior = true, scroll_factor = 0.4, disable_while_typing = false, tap_to_click = true }
+accel_profile      = "flat"       # "flat" or "adaptive"
+natural_scroll     = false        # regular mouse wheel direction
+
+[input.touchpad]
+natural_scroll       = true
+tap_to_click         = true
+clickfinger_behavior = true
+disable_while_typing = false
+scroll_factor        = 0.4
+
+# ------------------------------------------------------------------------------
+# Monitors
+# ------------------------------------------------------------------------------
+# Run `ezwm monitors` in a terminal to list ports, modes, and ready-to-paste lines.
 
 [monitors]
 # "HDMI-A-1" = { mode = "1920x1080@100", position = "0x0", scale = 1.0 }
+
+# ------------------------------------------------------------------------------
+# Window rules
+# ------------------------------------------------------------------------------
 
 [window_rules]
 suppress-maximize = { match_class = ".*",                               suppress_maximize = true }
@@ -67,14 +115,18 @@ float-pavucontrol = { match_class = "^org\\.pulseaudio\\.pavucontrol$", float = 
 float-localsend   = { match_class = "^localsend$",                      float = true, size = [900, 600] }
 float-baobab      = { match_class = "^org\\.gnome\\.baobab$",           float = true, size = [900, 600] }
 
+# ------------------------------------------------------------------------------
+# Keybindings
+# ------------------------------------------------------------------------------
+
 [binds]
-# Apps
+# Applications
 "SUPER + RETURN"          = "exec $terminal"
 "SUPER + E"               = "exec $file_manager"
 "SUPER + SHIFT + B"       = "exec $browser"
 "SUPER + SHIFT + ALT + B" = "exec $browser_private"
 
-# Window & Layout
+# Window management
 "SUPER + Q"               = "close"
 "SUPER + F"               = "fullscreen"
 "SUPER + T"               = "toggle_float"
@@ -82,17 +134,19 @@ float-baobab      = { match_class = "^org\\.gnome\\.baobab$",           float = 
 "SUPER + J"               = "toggle_split"
 "SUPER + SHIFT + E"       = "quit"
 
-# Focus & Move
+# Focus
 "SUPER + Left"            = "focus left"
 "SUPER + Right"           = "focus right"
 "SUPER + Up"              = "focus up"
 "SUPER + Down"            = "focus down"
+
+# Move windows
 "SUPER + SHIFT + Left"    = "move left"
 "SUPER + SHIFT + Right"   = "move right"
 "SUPER + SHIFT + Up"      = "move up"
 "SUPER + SHIFT + Down"    = "move down"
 
-# Workspaces 1..10 (independent per monitor)
+# Workspaces (independent per monitor)
 "SUPER + 1"               = "workspace 1"
 "SUPER + 2"               = "workspace 2"
 "SUPER + 3"               = "workspace 3"
@@ -103,6 +157,8 @@ float-baobab      = { match_class = "^org\\.gnome\\.baobab$",           float = 
 "SUPER + 8"               = "workspace 8"
 "SUPER + 9"               = "workspace 9"
 "SUPER + 0"               = "workspace 10"
+
+# Move window to workspace
 "SUPER + SHIFT + 1"       = "move_to_workspace 1"
 "SUPER + SHIFT + 2"       = "move_to_workspace 2"
 "SUPER + SHIFT + 3"       = "move_to_workspace 3"
@@ -114,12 +170,12 @@ float-baobab      = { match_class = "^org\\.gnome\\.baobab$",           float = 
 "SUPER + SHIFT + 9"       = "move_to_workspace 9"
 "SUPER + SHIFT + 0"       = "move_to_workspace 10"
 
-# Special workspace (scratchpad) & Mouse
+# Scratchpad and mouse
 "SUPER + SHIFT + S"       = "toggle_special magic"
 "SUPER + mouse_down"      = "workspace e+1"
 "SUPER + mouse_up"        = "workspace e-1"
 "SUPER + mouse:272"       = "mouse_drag"
 "SUPER + mouse:273"       = "mouse_resize"
 
-# Example bind with extra flags (locked / repeat):
+# Optional bind syntax with extra flags (locked / repeat):
 # "XF86AudioMicMute"      = { action = "exec wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle", locked = true, repeat = true }

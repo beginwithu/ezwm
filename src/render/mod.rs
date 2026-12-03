@@ -76,15 +76,39 @@ where
         }
     }
 
-    // 2. Window borders & mapped windows for this output
+    // 2. Mapped windows interleaved with their own borders in strict front-to-back Z-order,
+    //    so a background window's border never bleeds over a foreground window.
     if let Some(geo) = output_geo {
-        let borders = state.border_render_elements_for_output(&output.name(), geo.loc, scale);
-        elements.extend(borders.into_iter().map(EzwmRenderElement::Solid));
+        let output_name = output.name();
+        let mut border_buf = Vec::with_capacity(4);
+        for window in state.space.elements().rev() {
+            let Some(bbox) = state.space.element_bbox(window) else {
+                continue;
+            };
+            if !geo.overlaps(bbox) {
+                continue;
+            }
+            let Some(elem_loc) = state.space.element_location(window) else {
+                continue;
+            };
+            let render_loc =
+                (elem_loc - window.geometry().loc - geo.loc).to_physical_precise_round(scale_f);
+            let win_elems =
+                AsRenderElements::<R>::render_elements::<WaylandSurfaceRenderElement<R>>(
+                    window, renderer, render_loc, scale, 1.0,
+                );
+            elements.extend(win_elems.into_iter().map(EzwmRenderElement::Wayland));
 
-        let win_elems = state
-            .space
-            .render_elements_for_region(renderer, &geo, scale_f, 1.0);
-        elements.extend(win_elems.into_iter().map(EzwmRenderElement::Wayland));
+            border_buf.clear();
+            state.border_render_elements_for_window(
+                &output_name,
+                window,
+                geo.loc,
+                scale,
+                &mut border_buf,
+            );
+            elements.extend(border_buf.drain(..).map(EzwmRenderElement::Solid));
+        }
     }
 
     // 3. Bottom & Background layer surfaces (wallpapers)

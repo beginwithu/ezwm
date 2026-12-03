@@ -707,4 +707,42 @@ mod tests {
         assert!(!mgr.is_window_visible("HDMI-A-1", WindowId(1)));
         assert!(mgr.is_window_visible("DP-1", WindowId(1)));
     }
+
+    #[test]
+    fn floating_windows_always_stack_above_tiled_and_respect_raise_order() {
+        let mut mgr = WorkspaceManager::new();
+        let cfg = DwindleConfig::default();
+
+        mgr.insert_tiled("HDMI-A-1", None, WindowId(1), None, area(), &cfg);
+        mgr.insert_floating(
+            "HDMI-A-1",
+            None,
+            WindowId(2),
+            Rect::new(100, 100, 600, 400),
+        );
+        mgr.insert_floating(
+            "HDMI-A-1",
+            None,
+            WindowId(3),
+            Rect::new(200, 150, 600, 400),
+        );
+
+        let ids: Vec<WindowId> = mgr
+            .compute_visible_placements("HDMI-A-1", area(), &cfg)
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(ids, vec![WindowId(1), WindowId(2), WindowId(3)]);
+
+        mgr.output_mut("HDMI-A-1")
+            .workspace_mut(&WorkspaceId::Number(1))
+            .raise_floating(WindowId(2));
+
+        let ids_after_raise: Vec<WindowId> = mgr
+            .compute_visible_placements("HDMI-A-1", area(), &cfg)
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(ids_after_raise, vec![WindowId(1), WindowId(3), WindowId(2)]);
+    }
 }
