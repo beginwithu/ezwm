@@ -1,8 +1,6 @@
 -- ============================================================================
 -- ezwm configuration (~/.config/ezwm/ezwm.lua)
 -- ============================================================================
--- Saving this file (or any included file) hot-reloads settings live.
--- The Lua VM is dropped immediately after loading (0 bytes runtime overhead).
 
 return {
   -- --------------------------------------------------------------------------
