@@ -21,18 +21,26 @@ rustup default stable
 
 ## Build and install
 
-Build the release binary (`winit`, `udev`, and `xwayland`):
+Run the installer script to build the release binary and install `ezwm`, its Wayland session entry, and the default configuration file (`~/.config/ezwm/ezwm.toml` if it does not exist yet):
+
+```bash
+./install.sh
+```
+
+The script asks for `sudo` only when writing to system directories (`/usr/local/bin` and `/usr/share/wayland-sessions`). Existing user configuration files are never overwritten unless you pass `--force-config`.
+
+Useful options:
+
+```bash
+./install.sh --prefix "$HOME/.local"   # Install binary to ~/.local/bin
+./install.sh --no-build                # Install an already built target/release/ezwm
+./install.sh --uninstall               # Remove binary and desktop entry (keeps your config)
+```
+
+To build without installing:
 
 ```bash
 cargo build --release
-```
-
-Install the binary, default config, and Wayland session entry:
-
-```bash
-sudo install -Dm755 target/release/ezwm /usr/local/bin/ezwm
-sudo install -Dm644 contrib/ezwm.desktop /usr/share/wayland-sessions/ezwm.desktop
-install -Dm644 config/ezwm.toml ~/.config/ezwm/ezwm.toml
 ```
 
 ## Usage
