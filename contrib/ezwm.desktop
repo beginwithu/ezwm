@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=ezwm
+Comment=Lightweight Wayland dwindle tiling window manager written in Rust
+Exec=ezwm
+Type=Application
+DesktopNames=ezwm
+Keywords=wayland;compositor;tiling;dwindle;
