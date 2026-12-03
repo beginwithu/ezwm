@@ -1,71 +1,84 @@
-# EZWM
+# ezwm
 
-A Wayland tiling window manager written in Rust on top of Smithay 0.7. It uses a dwindle layout, independent workspaces per monitor, a Lua 5.4 configuration file at `~/.config/ezwm/ezwm.lua` with optional `include` splitting, and hot-reload through Linux `inotify`.
+A lightweight Wayland tiling window manager written in Rust on top of Smithay. It uses a dwindle layout, per-monitor workspaces, and a plain Lua configuration file that reloads automatically whenever you save it.
 
-## Features
+## Installation
 
-- Dwindle binary split layout with aspect-ratio splitting (`smart_split`), `preserve_split`, split toggling, ratio resizing, pseudo-tiling, floating windows, and fullscreen.
-- Lua 5.4 configuration (`~/.config/ezwm/ezwm.lua`) with `local` variables, `exec_once`, `env`, `general`, `dwindle`, `input` (`touchpad`), `monitors`, `window_rules`, `binds`, and recursive `include = { ... }`. The embedded Lua VM is created only while loading or reloading and dropped immediately after, leaving zero Lua runtime memory overhead. Saving any watched file reloads settings, monitor modes, and input configuration live through `inotify` inside `calloop`.
-- Independent workspaces 1 through 10 per monitor, named scratchpad workspaces (`toggle_special`), and wheel cycling (`e+1` / `e-1`).
-- Wayland protocols for daily desktop use: `xdg-shell`, `xdg-decoration` (server-side decorations), `wlr-layer-shell` with exclusive zones (Waybar, fuzzel, wofi, swaybg, mako), `zwp_linux_dmabuf_v1`, `wl_data_device`, `zwp_primary_selection_v1`, `wlr-data-control`, `xdg-activation`, `wp-viewporter`, and `wp-cursor-shape-v1`.
-- Low memory and idle CPU footprint: blocking `epoll` event loop (0% CPU when idle), single-GPU EGL vendor pinning so unused graphics ICDs are not mapped, lazy cursor caching, post-startup heap trimming, and opt-in XWayland (`general.xwayland = false` by default; set to `true` for X11 apps, Steam, or Wine).
-- Two graphics backends: `winit` for nested testing inside an existing desktop session, and `udev` (DRM/KMS, GBM, EGL, `libinput`, `libseat`) for running directly from a TTY with direct scanout, VT switching (`Ctrl+Alt+F1..F12`), and monitor hotplug.
-- Built-in `ezwm monitors` command to list connected displays, supported modes, and ready-to-paste Lua monitor lines.
+### Arch Linux dependencies
 
-## Arch Linux dependencies
-
-```bash
+```sh
 sudo pacman -S --needed rustup seatd wayland libinput libxkbcommon mesa libdrm systemd-libs xorg-xwayland
 rustup default stable
 ```
 
-## Build and install
+### Build and install
 
-Run the installer script to build the release binary and install `ezwm`, its Wayland session entry, and the default configuration file (`~/.config/ezwm/ezwm.lua` if it does not exist yet):
-
-```bash
+```sh
+git clone https://github.com/beginwithu/ezwm
+cd ezwm
 ./install.sh
 ```
 
-The script asks for `sudo` only when writing to system directories (`/usr/local/bin` and `/usr/share/wayland-sessions`). Existing user configuration files are never overwritten unless you pass `--force-config`.
+The installer builds the release binary and places:
 
-Useful options:
+- the binary at `/usr/local/bin/ezwm`
+- the Wayland session entry at `/usr/share/wayland-sessions/ezwm.desktop`
+- the default config at `~/.config/ezwm/ezwm.lua` (skipped if you already have one)
 
-```bash
-./install.sh --prefix "$HOME/.local"   # Install binary to ~/.local/bin
-./install.sh --no-build                # Install an already built target/release/ezwm
-./install.sh --uninstall               # Remove binary and desktop entry (keeps your config)
+You can also install to a custom prefix or uninstall later:
+
+```sh
+./install.sh --prefix "$HOME/.local"
+./install.sh --uninstall
 ```
 
-To build without installing:
+### Starting ezwm
 
-```bash
-cargo build --release
-```
-
-## Usage
-
-```bash
-# Auto-detect backend (winit inside an existing desktop, udev/DRM on a TTY)
-ezwm
-
-# Run nested inside a desktop session (Alt also acts as Super)
-ezwm --backend winit --config config/ezwm.lua
-
-# Run directly from a TTY (requires active seatd or systemd-logind)
-ezwm --backend udev
-
-# List available monitors, modes, and Lua monitor snippets
-ezwm monitors
-ezwm monitors --all
-ezwm monitors --json
-```
+- Display manager (SDDM, GDM, Ly, greetd): pick `ezwm` from the session list.
+- TTY: run `ezwm` directly (requires an active `seatd` or `systemd-logind` session).
+- Nested window inside an existing desktop (for testing): run `ezwm` from a terminal; `Alt` also acts as `Super` in nested mode.
 
 ## Configuration
 
-On first launch without `--config`, `ezwm` writes the default configuration to `~/.config/ezwm/ezwm.lua` automatically if the file does not exist yet. Existing files are never overwritten.
+On first run, `ezwm` creates `~/.config/ezwm/ezwm.lua` automatically. Edit the file and save it to apply changes immediately, including monitor refresh rates, borders, gaps, keybindings, and input settings.
 
-See [config/ezwm.lua](config/ezwm.lua) for all available options. To split the configuration into separate files, list them in `include`:
+### Quick example
+
+```lua
+local terminal = "foot"
+
+return {
+  exec_once = {
+    "waybar",
+  },
+
+  general = {
+    gaps_in = 5,
+    gaps_out = 10,
+    border_size = 2,
+    active_border = "#aaadad",
+    inactive_border = "#595959aa",
+    xwayland = false, -- set true if you need X11, Steam, or Wine apps
+  },
+
+  monitors = {
+    ["HDMI-A-1"] = { mode = "1920x1080@100", position = "0x0", scale = 1.0 },
+  },
+
+  binds = {
+    ["SUPER + RETURN"] = "exec " .. terminal,
+    ["SUPER + Q"]      = "close",
+    ["SUPER + T"]      = "toggle_float",
+    ["SUPER + F"]      = "fullscreen",
+  },
+}
+```
+
+See [config/ezwm.lua](config/ezwm.lua) for the full default configuration.
+
+### Splitting your config
+
+To split settings across multiple files, add them to `include` in `~/.config/ezwm/ezwm.lua`. Every included file is also watched for live reload.
 
 ```lua
 return {
@@ -77,8 +90,52 @@ return {
 }
 ```
 
-The `inotify` watcher monitors the main config file and every file loaded through `include`.
+### Setting up monitors
+
+Run `ezwm monitors` to see your connected displays, supported refresh rates, and ready-to-paste lines for the `monitors` table:
+
+```sh
+ezwm monitors        # connected monitors and top modes
+ezwm monitors --all  # include disconnected ports and every mode
+ezwm monitors --json # JSON output for scripts
+```
+
+## Keybindings
+
+Default keybindings (editable in `~/.config/ezwm/ezwm.lua`):
+
+| Binding | Action |
+| :--- | :--- |
+| `Super + Return` | Open terminal (`foot`) |
+| `Super + E` | Open file manager (`nautilus`) |
+| `Super + Shift + B` | Open browser |
+| `Super + Shift + Alt + B` | Open private browser window |
+| `Super + Q` | Close focused window |
+| `Super + F` | Toggle fullscreen |
+| `Super + T` | Toggle floating |
+| `Super + P` | Toggle pseudo-tiling |
+| `Super + J` | Toggle split direction |
+| `Super + Arrow keys` | Move focus |
+| `Super + Shift + Arrow keys` | Swap window |
+| `Super + 1..0` | Switch workspace 1 to 10 on the active monitor |
+| `Super + Shift + 1..0` | Move focused window to workspace 1 to 10 |
+| `Super + Shift + S` | Toggle scratchpad workspace (`magic`) |
+| `Super + Mouse wheel` | Cycle active workspaces |
+| `Super + Left drag` | Move floating window |
+| `Super + Right drag` | Resize floating window |
+| `Super + Shift + E` | Quit `ezwm` |
+
+## Features
+
+- Dwindle binary split layout with smart split, pseudo-tiling, floating windows, and fullscreen
+- Independent workspaces 1 to 10 per monitor plus named scratchpad workspaces
+- Lua 5.4 config with instant live reload on save and zero idle Lua memory overhead
+- Multi-monitor support with hotplug, custom refresh rates, scaling, and `ezwm monitors`
+- Works with common Wayland bars, launchers, wallpapers, and clipboards (Waybar, fuzzel, wofi, swaybg, mako, cliphist)
+- Optional XWayland support (`xwayland = true`) for X11 apps, Steam, and Wine
+- 0% idle CPU usage and low memory footprint
+- Built-in nested mode (`winit`) for testing without leaving your current desktop
 
 ## License
 
-Licensed under the [MIT License](LICENSE).
+[MIT](LICENSE)
