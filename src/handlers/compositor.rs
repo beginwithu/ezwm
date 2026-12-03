@@ -67,6 +67,7 @@ impl CompositorHandler for EzwmState {
         }
 
         self.popup_manager.commit(surface);
+        self.ensure_popup_initial_configure(surface);
         self.needs_redraw = true;
     }
 }

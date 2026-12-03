@@ -48,9 +48,15 @@ impl XdgShellHandler for EzwmState {
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
+        self.unconstrain_popup(&surface);
         if let Err(err) = self.popup_manager.track_popup(PopupKind::Xdg(surface)) {
             warn!(?err, "failed to track xdg popup");
         }
+    }
+
+    fn popup_destroyed(&mut self, _surface: PopupSurface) {
+        self.popup_manager.cleanup();
+        self.needs_redraw = true;
     }
 
     fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
@@ -66,7 +72,10 @@ impl XdgShellHandler for EzwmState {
             return;
         };
 
-        if let Some(keyboard) = seat.get_keyboard() {
+        let keyboard = seat.get_keyboard();
+        let pointer = seat.get_pointer();
+
+        if let Some(ref keyboard) = keyboard {
             if keyboard.is_grabbed()
                 && !(keyboard.has_grab(serial)
                     || keyboard.has_grab(grab.previous_serial().unwrap_or(serial)))
@@ -74,10 +83,9 @@ impl XdgShellHandler for EzwmState {
                 grab.ungrab(PopupUngrabStrategy::All);
                 return;
             }
-            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
         }
 
-        if let Some(pointer) = seat.get_pointer() {
+        if let Some(ref pointer) = pointer {
             if pointer.is_grabbed()
                 && !(pointer.has_grab(serial)
                     || pointer.has_grab(grab.previous_serial().unwrap_or(serial)))
@@ -85,6 +93,14 @@ impl XdgShellHandler for EzwmState {
                 grab.ungrab(PopupUngrabStrategy::All);
                 return;
             }
+        }
+
+        if let Some(keyboard) = keyboard {
+            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+            keyboard.set_focus(self, grab.current_grab(), serial);
+        }
+
+        if let Some(pointer) = pointer {
             pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
         }
     }
@@ -99,6 +115,7 @@ impl XdgShellHandler for EzwmState {
             state.geometry = positioner.get_geometry();
             state.positioner = positioner;
         });
+        self.unconstrain_popup(&surface);
         surface.send_repositioned(token);
     }
 }

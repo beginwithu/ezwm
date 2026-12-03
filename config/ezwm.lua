@@ -2,6 +2,11 @@
 -- ezwm configuration (~/.config/ezwm/ezwm.lua)
 -- ============================================================================
 
+local terminal        = "foot"
+local file_manager    = "nautilus"
+local browser         = "brave-origin"
+local browser_private = "brave-origin --incognito"
+
 return {
   -- --------------------------------------------------------------------------
   -- Startup and environment
@@ -107,12 +112,6 @@ return {
   -- --------------------------------------------------------------------------
   -- Keybindings
   -- --------------------------------------------------------------------------
-
-  local terminal        = "foot"
-  local file_manager    = "nautilus" 
-  local browser         = "brave-origin"
-  local browser_private = "brave-origin --incognito"
-  
   binds = {
     -- Applications
     ["SUPER + RETURN"]          = "exec " .. terminal,

@@ -11,7 +11,10 @@ use smithay::{
         input::KeyState,
         renderer::element::solid::SolidColorRenderElement,
     },
-    desktop::{layer_map_for_output, PopupManager, Space, Window, WindowSurfaceType},
+    desktop::{
+        find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output, PopupKind,
+        PopupManager, Space, Window, WindowSurfaceType,
+    },
     input::{
         keyboard::{FilterResult, Keycode, XkbConfig},
         pointer::CursorImageStatus,
@@ -27,7 +30,7 @@ use smithay::{
             DisplayHandle, Resource,
         },
     },
-    utils::{Logical, Point, Scale, Serial, Size, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, Scale, Serial, Size, SERIAL_COUNTER},
     wayland::{
         compositor::{with_states, CompositorClientState, CompositorState},
         cursor_shape::CursorShapeManagerState,
@@ -46,7 +49,7 @@ use smithay::{
                 KeyboardInteractivity, Layer, LayerSurfaceCachedState, WlrLayerShellState,
             },
             xdg::{
-                decoration::XdgDecorationState, ToplevelSurface, XdgShellState,
+                decoration::XdgDecorationState, PopupSurface, ToplevelSurface, XdgShellState,
                 XdgToplevelSurfaceData,
             },
         },
@@ -57,7 +60,6 @@ use smithay::{
 };
 #[cfg(feature = "xwayland")]
 use smithay::{
-    utils::Rectangle,
     wayland::{seat::WaylandFocus, xwayland_shell::XWaylandShellState},
     xwayland::{xwm::X11Wm, X11Surface},
 };
@@ -798,6 +800,82 @@ impl EzwmState {
         self.surface_to_id.get(&surface.id()).copied()
     }
 
+    /// Constrains an `xdg_popup` within the bounds of its root output using its `xdg_positioner`.
+    pub fn unconstrain_popup(&self, popup: &PopupSurface) {
+        let popup_kind = PopupKind::Xdg(popup.clone());
+        let Ok(root) = find_popup_root_surface(&popup_kind) else {
+            return;
+        };
+
+        let target = if let Some(id) = self.window_id_for_surface(&root) {
+            let Some(window) = self.windows.get(&id) else {
+                return;
+            };
+            let Some(elem_loc) = self.space.element_location(window) else {
+                return;
+            };
+            let output = self
+                .space
+                .outputs_for_element(window)
+                .into_iter()
+                .next()
+                .or_else(|| {
+                    let center = Point::<f64, Logical>::from((
+                        elem_loc.x as f64 + window.geometry().size.w as f64 * 0.5,
+                        elem_loc.y as f64 + window.geometry().size.h as f64 * 0.5,
+                    ));
+                    self.space.output_under(center).next().cloned()
+                })
+                .or_else(|| self.active_output_obj().cloned());
+            let Some(output) = output else {
+                return;
+            };
+            let Some(mut out_geo) = self.space.output_geometry(&output) else {
+                return;
+            };
+            out_geo.loc -= elem_loc;
+            out_geo.loc -= get_popup_toplevel_coords(&popup_kind);
+            out_geo
+        } else {
+            let mut layer_target = None;
+            for output in &self.outputs {
+                let map = layer_map_for_output(output);
+                if let Some(layer) = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL) {
+                    if let (Some(out_geo), Some(layer_geo)) =
+                        (self.space.output_geometry(output), map.layer_geometry(layer))
+                    {
+                        let mut target = Rectangle::from_size(out_geo.size);
+                        target.loc -= layer_geo.loc;
+                        target.loc -= get_popup_toplevel_coords(&popup_kind);
+                        layer_target = Some(target);
+                        break;
+                    }
+                }
+            }
+            let Some(target) = layer_target else {
+                return;
+            };
+            target
+        };
+
+        popup.with_pending_state(|state| {
+            state.geometry = state.positioner.get_unconstrained_geometry(target);
+        });
+    }
+
+    /// Sends the initial `xdg_popup.configure` + `xdg_surface.configure` after the client's
+    /// initial commit (and again if an unmapped popup is re-mapped).
+    pub fn ensure_popup_initial_configure(&mut self, surface: &WlSurface) {
+        if let Some(PopupKind::Xdg(popup)) = self.popup_manager.find_popup(surface) {
+            if !popup.is_initial_configure_sent() {
+                self.unconstrain_popup(&popup);
+                if let Err(err) = popup.send_configure() {
+                    warn!(?err, "failed to send initial xdg_popup configure");
+                }
+            }
+        }
+    }
+
     #[cfg(feature = "xwayland")]
     pub fn register_x11_window(&mut self, x11: X11Surface) -> WindowId {
         let x11_id = x11.window_id();
@@ -1236,11 +1314,15 @@ impl EzwmState {
         self.visible_borders_by_output
             .insert(output_name.to_string(), visible_borders);
 
-        // Enforce strict bottom-to-top Z-order: tiled -> floating (raised order) -> special -> fullscreen.
+        // Enforce strict bottom-to-top Z-order: tiled -> floating (raised order) -> special -> fullscreen -> X11 OR popups.
         for p in &placements {
             if let Some(win) = self.windows.get(&p.id) {
                 self.space.raise_element(win, false);
             }
+        }
+        #[cfg(feature = "xwayland")]
+        for or_win in self.override_redirect_windows.values() {
+            self.space.raise_element(or_win, false);
         }
         self.sync_ext_workspaces();
         self.needs_redraw = true;
@@ -1258,6 +1340,10 @@ impl EzwmState {
             if let Some(win) = self.windows.get(&p.id) {
                 self.space.raise_element(win, false);
             }
+        }
+        #[cfg(feature = "xwayland")]
+        for or_win in self.override_redirect_windows.values() {
+            self.space.raise_element(or_win, false);
         }
         self.needs_redraw = true;
     }
@@ -1781,6 +1867,21 @@ impl EzwmState {
             }
         }
 
+        // Window popups always sit above space window toplevels in Z-order.
+        for window in self.space.elements().rev() {
+            let Some(elem_loc) = self.space.element_location(window) else {
+                continue;
+            };
+            let render_loc = elem_loc - window.geometry().loc;
+            let rel = self.pointer_location - render_loc.to_f64();
+            if let Some((surface, surf_loc)) = window.surface_under(
+                rel,
+                WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE,
+            ) {
+                return Some((surface, (render_loc + surf_loc).to_f64(), false));
+            }
+        }
+
         if let Some((window, win_loc)) = self.space.element_under(self.pointer_location) {
             let rel = self.pointer_location - win_loc.to_f64();
             if let Some((surface, surf_loc)) =
@@ -1821,6 +1922,19 @@ impl EzwmState {
     }
 
     pub fn window_id_under_pointer(&self) -> Option<WindowId> {
+        for window in self.space.elements().rev() {
+            let Some(elem_loc) = self.space.element_location(window) else {
+                continue;
+            };
+            let render_loc = elem_loc - window.geometry().loc;
+            let rel = self.pointer_location - render_loc.to_f64();
+            if window
+                .surface_under(rel, WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE)
+                .is_some()
+            {
+                return self.window_id_for_window(window);
+            }
+        }
         let (window, _) = self.space.element_under(self.pointer_location)?;
         if let Some(toplevel) = window.toplevel() {
             return self.window_id_for_surface(toplevel.wl_surface());
@@ -2144,5 +2258,216 @@ mod tests {
             !stderr.contains("XDG activation"),
             "foot must see xdg-activation; stderr:\n{stderr}"
         );
+    }
+
+    #[test]
+    fn xdg_popup_initial_configure_unconstrains_and_marks_redraw_on_destroy() {
+        use std::{
+            io::{Read, Write},
+            os::unix::net::UnixStream,
+            sync::Arc,
+        };
+
+        fn send_msg(sock: &mut UnixStream, obj: u32, opcode: u16, payload: &[u8]) {
+            let size = (8 + payload.len()) as u16;
+            let mut buf = Vec::with_capacity(size as usize);
+            buf.extend_from_slice(&obj.to_ne_bytes());
+            let word1 = ((size as u32) << 16) | (opcode as u32);
+            buf.extend_from_slice(&word1.to_ne_bytes());
+            buf.extend_from_slice(payload);
+            sock.write_all(&buf).unwrap();
+        }
+
+        fn wl_str(s: &str) -> Vec<u8> {
+            let len = (s.len() + 1) as u32;
+            let padded = ((len as usize) + 3) & !3;
+            let mut out = Vec::with_capacity(4 + padded);
+            out.extend_from_slice(&len.to_ne_bytes());
+            out.extend_from_slice(s.as_bytes());
+            out.resize(4 + padded, 0);
+            out
+        }
+
+        fn drain_events(sock: &mut UnixStream) -> Vec<(u32, u16, Vec<u8>)> {
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match sock.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => raw.extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) => panic!("socket read failed: {e}"),
+                }
+            }
+            let mut events = Vec::new();
+            let mut off = 0;
+            while off + 8 <= raw.len() {
+                let obj = u32::from_ne_bytes(raw[off..off + 4].try_into().unwrap());
+                let word1 = u32::from_ne_bytes(raw[off + 4..off + 8].try_into().unwrap());
+                let size = (word1 >> 16) as usize;
+                let opcode = (word1 & 0xffff) as u16;
+                assert!(size >= 8 && off + size <= raw.len());
+                events.push((obj, opcode, raw[off + 8..off + size].to_vec()));
+                off += size;
+            }
+            events
+        }
+
+        let (mut display, _el, mut state) = make_test_state();
+        let output = Output::new(
+            "HDMI-A-1".to_string(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "test".into(),
+                model: "m1".into(),
+            },
+        );
+        let _og = output.create_global::<EzwmState>(&display.handle());
+        output.change_current_state(
+            Some(OutputMode {
+                size: (1280, 720).into(),
+                refresh: 60_000,
+            }),
+            None,
+            None,
+            Some((0, 0).into()),
+        );
+        state.add_output(output, (0, 0).into());
+
+        let (server_sock, mut client_sock) = UnixStream::pair().unwrap();
+        client_sock.set_nonblocking(true).unwrap();
+        display
+            .handle()
+            .insert_client(server_sock, Arc::new(ClientState::default()))
+            .unwrap();
+
+        // 1. Get registry (id 2) and discover wl_compositor + xdg_wm_base.
+        send_msg(&mut client_sock, 1, 1, &2u32.to_ne_bytes());
+        display.dispatch_clients(&mut state).unwrap();
+        display.flush_clients().unwrap();
+
+        let mut compositor_global = None;
+        let mut xdg_wm_base_global = None;
+        for (obj, opcode, payload) in drain_events(&mut client_sock) {
+            if obj == 2 && opcode == 0 && payload.len() >= 8 {
+                let name = u32::from_ne_bytes(payload[0..4].try_into().unwrap());
+                let slen = u32::from_ne_bytes(payload[4..8].try_into().unwrap()) as usize;
+                let iface = std::str::from_utf8(&payload[8..8 + slen - 1]).unwrap();
+                match iface {
+                    "wl_compositor" => compositor_global = Some(name),
+                    "xdg_wm_base" => xdg_wm_base_global = Some(name),
+                    _ => {}
+                }
+            }
+        }
+        let comp_name = compositor_global.expect("wl_compositor global");
+        let xdg_name = xdg_wm_base_global.expect("xdg_wm_base global");
+
+        // Bind wl_compositor -> id 3 (v4), xdg_wm_base -> id 4 (v3).
+        let mut p = Vec::new();
+        p.extend_from_slice(&comp_name.to_ne_bytes());
+        p.extend_from_slice(&wl_str("wl_compositor"));
+        p.extend_from_slice(&4u32.to_ne_bytes());
+        p.extend_from_slice(&3u32.to_ne_bytes());
+        send_msg(&mut client_sock, 2, 0, &p);
+
+        p.clear();
+        p.extend_from_slice(&xdg_name.to_ne_bytes());
+        p.extend_from_slice(&wl_str("xdg_wm_base"));
+        p.extend_from_slice(&3u32.to_ne_bytes());
+        p.extend_from_slice(&4u32.to_ne_bytes());
+        send_msg(&mut client_sock, 2, 0, &p);
+
+        // 2. Create toplevel: wl_surface(5) -> xdg_surface(6) -> xdg_toplevel(7), commit.
+        send_msg(&mut client_sock, 3, 0, &5u32.to_ne_bytes());
+        let mut args = [0u8; 8];
+        args[0..4].copy_from_slice(&6u32.to_ne_bytes());
+        args[4..8].copy_from_slice(&5u32.to_ne_bytes());
+        send_msg(&mut client_sock, 4, 2, &args);
+        send_msg(&mut client_sock, 6, 1, &7u32.to_ne_bytes());
+        send_msg(&mut client_sock, 5, 6, &[]);
+
+        display.dispatch_clients(&mut state).unwrap();
+        state.space.refresh();
+        display.flush_clients().unwrap();
+        let _ = drain_events(&mut client_sock);
+        assert_eq!(state.windows.len(), 1);
+
+        // 3. Create popup: wl_surface(8) -> xdg_surface(9) -> xdg_popup(11) with positioner(10).
+        // Place anchor near the bottom of the 1280x720 output with FlipY so unconstraining flips it up.
+        send_msg(&mut client_sock, 3, 0, &8u32.to_ne_bytes());
+        args[0..4].copy_from_slice(&9u32.to_ne_bytes());
+        args[4..8].copy_from_slice(&8u32.to_ne_bytes());
+        send_msg(&mut client_sock, 4, 2, &args);
+        send_msg(&mut client_sock, 4, 1, &10u32.to_ne_bytes());
+
+        // set_size(200, 150)
+        args[0..4].copy_from_slice(&200i32.to_ne_bytes());
+        args[4..8].copy_from_slice(&150i32.to_ne_bytes());
+        send_msg(&mut client_sock, 10, 1, &args);
+
+        // set_anchor_rect(100, 620, 100, 30)
+        let mut rect_args = [0u8; 16];
+        rect_args[0..4].copy_from_slice(&100i32.to_ne_bytes());
+        rect_args[4..8].copy_from_slice(&620i32.to_ne_bytes());
+        rect_args[8..12].copy_from_slice(&100i32.to_ne_bytes());
+        rect_args[12..16].copy_from_slice(&30i32.to_ne_bytes());
+        send_msg(&mut client_sock, 10, 2, &rect_args);
+
+        // set_anchor(bottom_left = 6), set_gravity(bottom_right = 8), set_constraint_adjustment(flip_y = 8)
+        send_msg(&mut client_sock, 10, 3, &6u32.to_ne_bytes());
+        send_msg(&mut client_sock, 10, 4, &8u32.to_ne_bytes());
+        send_msg(&mut client_sock, 10, 5, &8u32.to_ne_bytes());
+
+        // xdg_surface(9).get_popup(id=11, parent=6, positioner=10)
+        let mut popup_args = [0u8; 12];
+        popup_args[0..4].copy_from_slice(&11u32.to_ne_bytes());
+        popup_args[4..8].copy_from_slice(&6u32.to_ne_bytes());
+        popup_args[8..12].copy_from_slice(&10u32.to_ne_bytes());
+        send_msg(&mut client_sock, 9, 2, &popup_args);
+
+        // Initial empty wl_surface.commit on popup surface(8)
+        send_msg(&mut client_sock, 8, 6, &[]);
+
+        display.dispatch_clients(&mut state).unwrap();
+        display.flush_clients().unwrap();
+
+        let mut popup_configure: Option<(i32, i32, i32, i32)> = None;
+        let mut xdg_surface_configured = false;
+        for (obj, opcode, payload) in drain_events(&mut client_sock) {
+            if obj == 11 && opcode == 0 && payload.len() == 16 {
+                let x = i32::from_ne_bytes(payload[0..4].try_into().unwrap());
+                let y = i32::from_ne_bytes(payload[4..8].try_into().unwrap());
+                let w = i32::from_ne_bytes(payload[8..12].try_into().unwrap());
+                let h = i32::from_ne_bytes(payload[12..16].try_into().unwrap());
+                popup_configure = Some((x, y, w, h));
+            } else if obj == 9 && opcode == 0 && payload.len() == 4 {
+                xdg_surface_configured = true;
+            }
+        }
+
+        let (px, py, pw, ph) =
+            popup_configure.expect("xdg_popup must receive initial configure event");
+        assert!(
+            xdg_surface_configured,
+            "xdg_surface for popup must receive configure serial"
+        );
+        assert_eq!((px, pw, ph), (100, 200, 150));
+        assert!(
+            py < 620,
+            "popup near bottom edge should flip upward via unconstrain_popup; got y={py}"
+        );
+
+        // 4. Destroy popup and verify compositor schedules redraw and cleans up.
+        state.needs_redraw = false;
+        send_msg(&mut client_sock, 11, 0, &[]);
+        display.dispatch_clients(&mut state).unwrap();
+        assert!(
+            state.needs_redraw,
+            "destroying an xdg_popup must schedule a redraw"
+        );
+        let root_surf = state.windows.values().next().unwrap().wl_surface().unwrap().into_owned();
+        assert_eq!(PopupManager::popups_for_surface(&root_surf).count(), 0);
     }
 }

@@ -19,7 +19,7 @@ use smithay::{
         },
         ImportAll, ImportMem, Renderer, Texture,
     },
-    desktop::layer_map_for_output,
+    desktop::{layer_map_for_output, PopupManager, WindowSurface},
     input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
     output::Output,
     reexports::wayland_server::Resource,
@@ -109,10 +109,41 @@ where
         }
     }
 
-    // 2. Mapped windows interleaved with their own borders in strict front-to-back Z-order,
-    //    so a background window's border never bleeds over a foreground window.
+    // 2. Wayland window popups above all windows/borders, followed by mapped windows interleaved
+    //    with their own borders in strict front-to-back Z-order so neither adjacent windows nor
+    //    background borders ever bleed over a popup or foreground window.
     if let Some(geo) = output_geo {
         let output_name = output.name();
+
+        for window in state.space.elements().rev() {
+            let Some(toplevel) = window.toplevel() else {
+                continue;
+            };
+            let Some(bbox) = state.space.element_bbox(window) else {
+                continue;
+            };
+            if !geo.overlaps(bbox) {
+                continue;
+            }
+            let Some(elem_loc) = state.space.element_location(window) else {
+                continue;
+            };
+            for (popup, popup_offset) in PopupManager::popups_for_surface(toplevel.wl_surface()) {
+                let popup_loc = (elem_loc + popup_offset - popup.geometry().loc - geo.loc)
+                    .to_physical_precise_round(scale_f);
+                let popup_elems: Vec<WaylandSurfaceRenderElement<R>> =
+                    render_elements_from_surface_tree(
+                        renderer,
+                        popup.wl_surface(),
+                        popup_loc,
+                        scale_f,
+                        1.0,
+                        Kind::Unspecified,
+                    );
+                elements.extend(popup_elems.into_iter().map(EzwmRenderElement::Wayland));
+            }
+        }
+
         let mut border_buf = Vec::with_capacity(4);
         for window in state.space.elements().rev() {
             let Some(bbox) = state.space.element_bbox(window) else {
@@ -126,11 +157,28 @@ where
             };
             let render_loc =
                 (elem_loc - window.geometry().loc - geo.loc).to_physical_precise_round(scale_f);
-            let win_elems =
-                AsRenderElements::<R>::render_elements::<WaylandSurfaceRenderElement<R>>(
-                    window, renderer, render_loc, scale, 1.0,
-                );
-            elements.extend(win_elems.into_iter().map(EzwmRenderElement::Wayland));
+            match window.underlying_surface() {
+                WindowSurface::Wayland(toplevel) => {
+                    let win_elems: Vec<WaylandSurfaceRenderElement<R>> =
+                        render_elements_from_surface_tree(
+                            renderer,
+                            toplevel.wl_surface(),
+                            render_loc,
+                            scale_f,
+                            1.0,
+                            Kind::Unspecified,
+                        );
+                    elements.extend(win_elems.into_iter().map(EzwmRenderElement::Wayland));
+                }
+                #[cfg(feature = "xwayland")]
+                WindowSurface::X11(x11) => {
+                    let win_elems =
+                        AsRenderElements::<R>::render_elements::<WaylandSurfaceRenderElement<R>>(
+                            x11, renderer, render_loc, scale, 1.0,
+                        );
+                    elements.extend(win_elems.into_iter().map(EzwmRenderElement::Wayland));
+                }
+            }
 
             border_buf.clear();
             state.border_render_elements_for_window(

@@ -85,8 +85,11 @@ impl WlrLayerShellHandler for EzwmState {
     }
 
     fn new_popup(&mut self, _parent: WlrLayerSurface, popup: PopupSurface) {
-        if let Err(err) = self.popup_manager.track_popup(PopupKind::Xdg(popup)) {
-            warn!(?err, "failed to track layer popup");
+        if self.popup_manager.find_popup(popup.wl_surface()).is_none() {
+            if let Err(err) = self.popup_manager.track_popup(PopupKind::Xdg(popup.clone())) {
+                warn!(?err, "failed to track layer popup");
+            }
         }
+        self.unconstrain_popup(&popup);
     }
 }
