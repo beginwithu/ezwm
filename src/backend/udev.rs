@@ -318,6 +318,7 @@ pub fn run(config_override: Option<PathBuf>) -> Result<()> {
     crate::handlers::xwayland::setup_xwayland(&mut data, &loop_handle);
 
     data.state.run_exec_once();
+    crate::trim_heap();
     info!(
         elapsed_ms = boot_start.elapsed().as_millis(),
         "ezwm (udev/DRM) ready! WAYLAND_DISPLAY={}",

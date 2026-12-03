@@ -20,7 +20,7 @@ pub struct ModeInfo {
 }
 
 impl ModeInfo {
-    /// Formats a mode string suitable for `ezwm.toml` `[monitors]` (e.g. `1920x1080@100`).
+    /// Formats a mode string suitable for `ezwm.lua` `monitors` (e.g. `1920x1080@100`).
     pub fn to_config_str(&self) -> String {
         if self.refresh_hz > 0.0 {
             let rounded = self.refresh_hz.round();
@@ -361,7 +361,7 @@ pub fn format_human(monitors: &[MonitorInfo], source: &str, show_all: bool) -> S
         if let Some(m) = suggested_mode {
             let _ = writeln!(
                 out,
-                "    Config    : \"{}\" = {{ mode = \"{}\", position = \"{cfg_x}x{cfg_y}\", scale = {cfg_scale:.1} }}",
+                "    Config    : [\"{}\"] = {{ mode = \"{}\", position = \"{cfg_x}x{cfg_y}\", scale = {cfg_scale:.1} }},",
                 mon.name,
                 m.to_config_str()
             );
@@ -388,7 +388,7 @@ pub fn format_human(monitors: &[MonitorInfo], source: &str, show_all: bool) -> S
         }
         let _ = writeln!(
             out,
-            "Tip: paste a Config line above under [monitors] in ~/.config/ezwm/ezwm.toml"
+            "Tip: paste a Config line above under monitors = {{ ... }} in ~/.config/ezwm/ezwm.lua"
         );
     }
 
@@ -527,7 +527,7 @@ mod tests {
     }
 
     #[test]
-    fn format_human_includes_ready_to_copy_toml_config() {
+    fn format_human_includes_ready_to_copy_lua_config() {
         let monitors = vec![
             MonitorInfo {
                 name: "HDMI-A-1".into(),
@@ -566,7 +566,7 @@ mod tests {
         let text = format_human(&monitors, "drm", false);
         assert!(text.contains("HDMI-A-1 [connected] (527x296 mm) (focused)"));
         assert!(text.contains(
-            "\"HDMI-A-1\" = { mode = \"1920x1080@100\", position = \"0x0\", scale = 1.0 }"
+            "[\"HDMI-A-1\"] = { mode = \"1920x1080@100\", position = \"0x0\", scale = 1.0 },"
         ));
         assert!(!text.contains("DP-1 [disconnected]"));
         assert!(text.contains("(+1 disconnected port, use --all)"));

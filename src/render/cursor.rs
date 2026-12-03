@@ -24,13 +24,15 @@ pub struct LoadedCursor {
     pub size: Size<i32, Logical>,
 }
 
+const MAX_CACHED_CURSORS: usize = 8;
+
 pub struct CursorManager {
     theme_name: String,
     base_size: u32,
     theme: CursorTheme,
-    fallback_themes: Vec<CursorTheme>,
+    fallback_themes: Option<Vec<CursorTheme>>,
     cache: HashMap<(CursorIcon, i32), LoadedCursor>,
-    fallback_arrow: LoadedCursor,
+    fallback_arrow: Option<LoadedCursor>,
 }
 
 impl CursorManager {
@@ -44,24 +46,15 @@ impl CursorManager {
         let base_size = base_size.clamp(12, 128);
         let theme = CursorTheme::load(&resolved_name);
 
-        let mut fallback_themes = Vec::new();
-        if resolved_name == "default" {
-            for candidate in ["breeze_cursors", "Adwaita"] {
-                fallback_themes.push(CursorTheme::load(candidate));
-            }
-        }
-
-        let fallback_arrow = build_fallback_arrow_cursor();
-
         debug!(theme = %resolved_name, size = base_size, "initialized CursorManager");
 
         Self {
             theme_name: resolved_name,
             base_size,
             theme,
-            fallback_themes,
+            fallback_themes: None,
             cache: HashMap::new(),
-            fallback_arrow,
+            fallback_arrow: None,
         }
     }
 
@@ -84,72 +77,108 @@ impl CursorManager {
         let key = (icon, scale);
 
         if !self.cache.contains_key(&key) {
-            if let Some(loaded) = self.load_icon_from_themes(icon, scale) {
-                self.cache.insert(key, loaded);
-            } else if icon != CursorIcon::Default {
-                if let Some(loaded) = self.load_icon_from_themes(CursorIcon::Default, scale) {
-                    self.cache.insert(key, loaded);
-                } else {
-                    return &self.fallback_arrow;
+            let loaded = self.load_icon_from_themes(icon, scale).or_else(|| {
+                (icon != CursorIcon::Default)
+                    .then(|| self.load_icon_from_themes(CursorIcon::Default, scale))
+                    .flatten()
+            });
+
+            if let Some(cursor) = loaded {
+                if self.cache.len() >= MAX_CACHED_CURSORS {
+                    self.cache.clear();
                 }
+                self.cache.insert(key, cursor);
             } else {
-                return &self.fallback_arrow;
+                return self
+                    .fallback_arrow
+                    .get_or_insert_with(build_fallback_arrow_cursor);
             }
         }
 
-        self.cache.get(&key).unwrap_or(&self.fallback_arrow)
+        if self.cache.contains_key(&key) {
+            &self.cache[&key]
+        } else {
+            self.fallback_arrow
+                .get_or_insert_with(build_fallback_arrow_cursor)
+        }
     }
 
-    fn load_icon_from_themes(&self, icon: CursorIcon, scale: i32) -> Option<LoadedCursor> {
-        let target_px = self.base_size.saturating_mul(scale as u32);
-        let themes = std::iter::once(&self.theme).chain(self.fallback_themes.iter());
+    fn load_icon_from_themes(&mut self, icon: CursorIcon, scale: i32) -> Option<LoadedCursor> {
+        if let Some(loaded) = self.load_icon_from_theme(&self.theme, icon, scale) {
+            return Some(loaded);
+        }
 
-        for theme in themes {
-            for name in std::iter::once(icon.name()).chain(icon.alt_names().iter().copied()) {
-                let Some(path) = theme.load_icon(name) else {
-                    continue;
-                };
-                let Ok(bytes) = fs::read(&path) else {
-                    continue;
-                };
-                let Some(images) = parse_xcursor(&bytes) else {
-                    continue;
-                };
-                if let Some(img) = select_best_image(&images, target_px) {
-                    let w = img.width as i32;
-                    let h = img.height as i32;
-                    if w <= 0 || h <= 0 || img.pixels_rgba.len() != (w as usize * h as usize * 4) {
-                        continue;
-                    }
-                    // XCursor stores premultiplied little-endian ARGB32 (byte order B, G, R, A),
-                    // which corresponds to DRM Fourcc::Argb8888.
-                    let buffer = MemoryRenderBuffer::from_slice(
-                        &img.pixels_rgba,
-                        Fourcc::Argb8888,
-                        (w, h),
-                        scale,
-                        Transform::Normal,
-                        None,
-                    );
-                    let hotspot = Point::from((
-                        (img.xhot as i32) / scale,
-                        (img.yhot as i32) / scale,
-                    ));
-                    let size = Size::from((w / scale, h / scale));
-                    debug!(
-                        theme = %self.theme_name,
-                        icon = name,
-                        w,
-                        h,
-                        scale,
-                        "loaded xcursor icon"
-                    );
-                    return Some(LoadedCursor {
-                        buffer,
-                        hotspot,
-                        size,
-                    });
+        if self.fallback_themes.is_none() {
+            let mut list = Vec::new();
+            if self.theme_name == "default" {
+                for candidate in ["breeze_cursors", "Adwaita"] {
+                    list.push(CursorTheme::load(candidate));
                 }
+            }
+            self.fallback_themes = Some(list);
+        }
+
+        let fallbacks = self.fallback_themes.as_ref()?;
+        for theme in fallbacks {
+            if let Some(loaded) = self.load_icon_from_theme(theme, icon, scale) {
+                return Some(loaded);
+            }
+        }
+        None
+    }
+
+    fn load_icon_from_theme(
+        &self,
+        theme: &CursorTheme,
+        icon: CursorIcon,
+        scale: i32,
+    ) -> Option<LoadedCursor> {
+        let target_px = self.base_size.saturating_mul(scale as u32);
+
+        for name in std::iter::once(icon.name()).chain(icon.alt_names().iter().copied()) {
+            let Some(path) = theme.load_icon(name) else {
+                continue;
+            };
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            let Some(images) = parse_xcursor(&bytes) else {
+                continue;
+            };
+            if let Some(img) = select_best_image(&images, target_px) {
+                let w = img.width as i32;
+                let h = img.height as i32;
+                if w <= 0 || h <= 0 || img.pixels_rgba.len() != (w as usize * h as usize * 4) {
+                    continue;
+                }
+                // XCursor stores premultiplied little-endian ARGB32 (byte order B, G, R, A),
+                // which corresponds to DRM Fourcc::Argb8888.
+                let buffer = MemoryRenderBuffer::from_slice(
+                    &img.pixels_rgba,
+                    Fourcc::Argb8888,
+                    (w, h),
+                    scale,
+                    Transform::Normal,
+                    None,
+                );
+                let hotspot = Point::from((
+                    (img.xhot as i32) / scale,
+                    (img.yhot as i32) / scale,
+                ));
+                let size = Size::from((w / scale, h / scale));
+                debug!(
+                    theme = %self.theme_name,
+                    icon = name,
+                    w,
+                    h,
+                    scale,
+                    "loaded xcursor icon"
+                );
+                return Some(LoadedCursor {
+                    buffer,
+                    hotspot,
+                    size,
+                });
             }
         }
 

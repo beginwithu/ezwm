@@ -13,12 +13,12 @@ usage() {
 Usage: ./install.sh [OPTIONS]
 
 Build and install ezwm, its Wayland session desktop entry, and the default
-configuration file (~/.config/ezwm/ezwm.toml).
+configuration file (~/.config/ezwm/ezwm.lua).
 
 Options:
   --prefix DIR       Install binary under DIR/bin (default: /usr/local)
   --no-build         Skip `cargo build --release` and use existing binary
-  --force-config     Overwrite an existing ~/.config/ezwm/ezwm.toml
+  --force-config     Overwrite an existing ~/.config/ezwm/ezwm.lua
   --uninstall        Remove the installed binary and desktop entry
   -h, --help         Show this help message
 
@@ -103,12 +103,12 @@ resolve_user_config_path() {
 
     if [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
         if [[ "${EUID:-$(id -u)}" -eq 0 && -n "${SUDO_USER:-}" && "$XDG_CONFIG_HOME" == /root* ]]; then
-            printf '%s\n' "$target_home/.config/ezwm/ezwm.toml"
+            printf '%s\n' "$target_home/.config/ezwm/ezwm.lua"
         else
-            printf '%s\n' "$XDG_CONFIG_HOME/ezwm/ezwm.toml"
+            printf '%s\n' "$XDG_CONFIG_HOME/ezwm/ezwm.lua"
         fi
     else
-        printf '%s\n' "$target_home/.config/ezwm/ezwm.toml"
+        printf '%s\n' "$target_home/.config/ezwm/ezwm.lua"
     fi
 }
 
@@ -137,7 +137,7 @@ fi
 
 BIN_SRC="$SCRIPT_DIR/target/release/ezwm"
 DESKTOP_SRC="$SCRIPT_DIR/contrib/ezwm.desktop"
-CONFIG_SRC="$SCRIPT_DIR/config/ezwm.toml"
+CONFIG_SRC="$SCRIPT_DIR/config/ezwm.lua"
 
 if [[ "$BUILD" -eq 1 ]]; then
     if [[ "${EUID:-$(id -u)}" -eq 0 && -n "${SUDO_USER:-}" ]]; then

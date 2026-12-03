@@ -1,11 +1,7 @@
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default)]
 pub struct RawConfig {
-    pub include: Vec<String>,
     pub exec_once: Vec<String>,
     pub vars: BTreeMap<String, String>,
     pub env: BTreeMap<String, String>,
@@ -13,12 +9,11 @@ pub struct RawConfig {
     pub dwindle: DwindleSettings,
     pub input: InputConfig,
     pub monitors: BTreeMap<String, MonitorConfig>,
-    pub window_rules: BTreeMap<String, WindowRuleConfig>,
+    pub window_rules: Vec<(String, WindowRuleConfig)>,
     pub binds: BTreeMap<String, BindValue>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone)]
 pub struct GeneralConfig {
     pub layout: String,
     pub gaps_in: i32,
@@ -46,13 +41,12 @@ impl Default for GeneralConfig {
             focus_follows_mouse: true,
             resize_on_border: false,
             allow_tearing: false,
-            xwayland: true,
+            xwayland: false,
         }
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone)]
 pub struct DwindleSettings {
     pub preserve_split: bool,
     pub smart_split: bool,
@@ -69,8 +63,7 @@ impl Default for DwindleSettings {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone)]
 pub struct InputConfig {
     pub kb_layout: String,
     pub kb_variant: String,
@@ -101,8 +94,7 @@ impl Default for InputConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone)]
 pub struct TouchpadConfig {
     pub natural_scroll: bool,
     pub clickfinger_behavior: bool,
@@ -123,8 +115,7 @@ impl Default for TouchpadConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone)]
 pub struct MonitorConfig {
     pub mode: Option<String>,
     pub position: Option<String>,
@@ -141,8 +132,7 @@ impl Default for MonitorConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default)]
 pub struct WindowRuleConfig {
     pub match_class: Option<String>,
     pub match_title: Option<String>,
@@ -156,15 +146,12 @@ pub struct WindowRuleConfig {
     pub suppress_maximize: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
 pub enum BindValue {
     Simple(String),
     Detailed {
         action: String,
-        #[serde(default)]
         locked: bool,
-        #[serde(default)]
         repeat: bool,
     },
 }

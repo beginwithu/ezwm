@@ -21,8 +21,8 @@ pub trait HasEzwmState {
     fn ezwm_state(&mut self) -> &mut EzwmState;
 }
 
-/// Spawns XWayland asynchronously on the calloop event loop when enabled in `ezwm.toml`.
-/// When `general.xwayland = false`, nothing is spawned (0 MB overhead).
+/// Spawns XWayland asynchronously on the calloop event loop when enabled in `ezwm.lua`.
+/// When `general.xwayland = false` (the default), nothing is spawned (0 MB overhead).
 pub fn setup_xwayland<D>(data: &mut D, loop_handle: &LoopHandle<'static, D>)
 where
     D: HasEzwmState + XwmHandler + XWaylandShellHandler + 'static,
@@ -32,7 +32,7 @@ where
         (state.config.general.xwayland, state.display_handle.clone())
     };
     if !enabled {
-        info!("XWayland disabled via ezwm.toml (general.xwayland = false)");
+        info!("XWayland disabled via ezwm.lua (general.xwayland = false)");
         return;
     }
 

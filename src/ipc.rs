@@ -216,7 +216,7 @@ mod tests {
 
         let mut event_loop: EventLoop<EzwmState> = EventLoop::try_new().unwrap();
         let display: Display<EzwmState> = Display::new().unwrap();
-        let cfg = crate::config::parse_toml_str(crate::config::DEFAULT_CONFIG_TOML).unwrap();
+        let cfg = crate::config::parse_lua_str(crate::config::DEFAULT_CONFIG_LUA).unwrap();
         let mut state = EzwmState::new(
             display.handle(),
             event_loop.get_signal(),

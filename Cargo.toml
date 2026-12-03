@@ -22,9 +22,8 @@ xwayland = ["smithay/xwayland"]
 [dependencies]
 anyhow = "1"
 libc = "0.2"
+mlua = { version = "0.10", features = ["lua54", "vendored"] }
 regex-lite = "0.1"
-serde = { version = "1", features = ["derive"] }
-toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 xcursor = "0.3"
@@ -40,7 +39,7 @@ features = [
 ]
 
 [profile.release]
-opt-level = 3
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
 panic = "abort"

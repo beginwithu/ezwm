@@ -1,6 +1,6 @@
 //! Zero-polling Linux `inotify` config watcher integrated directly into `calloop`.
 //!
-//! Watches parent directories of `ezwm.toml` and all `include`d files so atomic
+//! Watches parent directories of `ezwm.lua` and all `include`d files so atomic
 //! rename saves (vim, neovim, nano, vscode) reliably trigger hot-reload.
 
 use std::{
@@ -213,22 +213,22 @@ mod tests {
     #[test]
     fn detects_direct_write_and_atomic_rename_saves() {
         let dir = unique_temp_dir("saves");
-        let cfg = dir.join("ezwm.toml");
-        fs::write(&cfg, "include = []\n").unwrap();
+        let cfg = dir.join("ezwm.lua");
+        fs::write(&cfg, "return { include = {} }\n").unwrap();
 
         let watcher = ConfigWatcher::new(std::slice::from_ref(&cfg)).unwrap();
 
         // Unrelated sibling file should not trigger reload.
-        fs::write(dir.join("other.toml"), "ignored = true\n").unwrap();
+        fs::write(dir.join("other.lua"), "return {}\n").unwrap();
         assert!(!watcher.drain_matching_events().unwrap());
 
         // Direct in-place write should trigger reload.
-        fs::write(&cfg, "[general]\ngaps_in = 8\n").unwrap();
+        fs::write(&cfg, "return { general = { gaps_in = 8 } }\n").unwrap();
         assert!(watcher.drain_matching_events().unwrap());
 
         // Atomic temp-file rename (vim/nano/vscode save style) should trigger reload.
-        let tmp = dir.join(".ezwm.toml.tmp");
-        fs::write(&tmp, "[general]\ngaps_in = 12\n").unwrap();
+        let tmp = dir.join(".ezwm.lua.tmp");
+        fs::write(&tmp, "return { general = { gaps_in = 12 } }\n").unwrap();
         fs::rename(&tmp, &cfg).unwrap();
         assert!(watcher.drain_matching_events().unwrap());
 

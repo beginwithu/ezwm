@@ -9,6 +9,7 @@ use std::{
 };
 
 use anyhow::{anyhow, Context, Result};
+use mlua::{Lua, Table as LuaTable, Value as LuaValue};
 use smithay::{
     backend::renderer::Color32F,
     input::keyboard::{xkb, Keysym, ModifiersState},
@@ -22,10 +23,11 @@ use crate::{
 };
 
 pub use schema::{
-    DwindleSettings, GeneralConfig, InputConfig, MonitorConfig, RawConfig, WindowRuleConfig,
+    BindValue, DwindleSettings, GeneralConfig, InputConfig, MonitorConfig, RawConfig,
+    TouchpadConfig, WindowRuleConfig,
 };
 
-pub const DEFAULT_CONFIG_TOML: &str = include_str!("../../config/ezwm.toml");
+pub const DEFAULT_CONFIG_LUA: &str = include_str!("../../config/ezwm.lua");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ModMask {
@@ -220,16 +222,16 @@ impl Config {
 pub fn default_config_path() -> Option<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
         if !xdg.is_empty() {
-            return Some(PathBuf::from(xdg).join("ezwm").join("ezwm.toml"));
+            return Some(PathBuf::from(xdg).join("ezwm").join("ezwm.lua"));
         }
     }
     std::env::var("HOME")
         .ok()
         .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join(".config").join("ezwm").join("ezwm.toml"))
+        .map(|h| PathBuf::from(h).join(".config").join("ezwm").join("ezwm.lua"))
 }
 
-/// Writes `DEFAULT_CONFIG_TOML` to `path` if it does not exist yet.
+/// Writes `DEFAULT_CONFIG_LUA` to `path` if it does not exist yet.
 /// Uses `create_new(true)` so an existing config file is never overwritten.
 /// Returns `Ok(true)` if the file was created, `Ok(false)` if it already existed.
 pub fn ensure_default_config_file(path: &Path) -> std::io::Result<bool> {
@@ -247,7 +249,7 @@ pub fn ensure_default_config_file(path: &Path) -> std::io::Result<bool> {
         .open(path)
     {
         Ok(mut file) => {
-            file.write_all(DEFAULT_CONFIG_TOML.as_bytes())?;
+            file.write_all(DEFAULT_CONFIG_LUA.as_bytes())?;
             Ok(true)
         }
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
@@ -255,9 +257,9 @@ pub fn ensure_default_config_file(path: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// Loads `ezwm.toml` from `explicit_path` or `~/.config/ezwm/ezwm.toml`.
+/// Loads `ezwm.lua` from `explicit_path` or `~/.config/ezwm/ezwm.lua`.
 /// When no `--config` flag is passed and the default file does not exist yet,
-/// writes the default config to `~/.config/ezwm/ezwm.toml` automatically.
+/// writes the default config to `~/.config/ezwm/ezwm.lua` automatically.
 pub fn load_config(explicit_path: Option<&Path>) -> Result<(Config, Option<PathBuf>)> {
     let is_explicit = explicit_path.is_some();
     let target = explicit_path
@@ -271,14 +273,14 @@ pub fn load_config(explicit_path: Option<&Path>) -> Result<(Config, Option<PathB
                 path = %path.display(),
                 files = cfg.watched_files.len(),
                 binds = cfg.binds.len(),
-                "loaded ezwm.toml"
+                "loaded ezwm.lua"
             );
             Ok((cfg, Some(path)))
         }
         Some(path) if !is_explicit => {
             match ensure_default_config_file(&path) {
                 Ok(true) => {
-                    info!(path = %path.display(), "created default ~/.config/ezwm/ezwm.toml");
+                    info!(path = %path.display(), "created default ~/.config/ezwm/ezwm.lua");
                     let cfg = load_from_file(&path)?;
                     return Ok((cfg, Some(path)));
                 }
@@ -294,7 +296,7 @@ pub fn load_config(explicit_path: Option<&Path>) -> Result<(Config, Option<PathB
                     );
                 }
             }
-            let cfg = parse_toml_str(DEFAULT_CONFIG_TOML)?;
+            let cfg = parse_lua_str(DEFAULT_CONFIG_LUA)?;
             Ok((cfg, Some(path)))
         }
         Some(path) => {
@@ -302,62 +304,84 @@ pub fn load_config(explicit_path: Option<&Path>) -> Result<(Config, Option<PathB
                 path = %path.display(),
                 "explicit config file not found; using built-in default config"
             );
-            let cfg = parse_toml_str(DEFAULT_CONFIG_TOML)?;
+            let cfg = parse_lua_str(DEFAULT_CONFIG_LUA)?;
             Ok((cfg, Some(path)))
         }
         None => {
-            let cfg = parse_toml_str(DEFAULT_CONFIG_TOML)?;
+            let cfg = parse_lua_str(DEFAULT_CONFIG_LUA)?;
             Ok((cfg, None))
         }
     }
 }
 
-pub fn parse_toml_str(src: &str) -> Result<Config> {
-    let raw: RawConfig = toml::from_str(src).context("failed to parse ezwm.toml")?;
+/// Evaluates a Lua config snippet inside a transient Lua 5.4 VM and drops the VM
+/// immediately after extracting `Config` (0 bytes runtime Lua overhead).
+pub fn parse_lua_str(src: &str) -> Result<Config> {
+    let lua = Lua::new();
+    let tbl = eval_lua_table(&lua, src, "ezwm.lua")?;
+    let raw = extract_raw_config(&tbl)?;
+    drop(lua);
     Ok(Config::from_raw(raw, Vec::new()))
 }
 
 pub fn load_from_file(path: &Path) -> Result<Config> {
+    let lua = Lua::new();
     let mut visited = HashSet::new();
     let mut watched = Vec::new();
-    let merged = load_table_recursive(path, &mut visited, &mut watched)?;
-    let raw: RawConfig = toml::Value::Table(merged)
-        .try_into()
-        .with_context(|| format!("failed to deserialize merged config from {}", path.display()))?;
+    let merged = load_lua_table_recursive(&lua, path, &mut visited, &mut watched)?;
+    let raw = extract_raw_config(&merged)
+        .with_context(|| format!("failed to extract config from {}", path.display()))?;
+    drop(lua);
     Ok(Config::from_raw(raw, watched))
 }
 
-fn load_table_recursive(
+fn eval_lua_table(lua: &Lua, src: &str, chunk_name: &str) -> Result<LuaTable> {
+    let val: LuaValue = lua
+        .load(src)
+        .set_name(chunk_name)
+        .eval()
+        .map_err(|e| anyhow!("invalid Lua syntax or runtime error in {chunk_name}: {e}"))?;
+    match val {
+        LuaValue::Table(t) => Ok(t),
+        other => Err(anyhow!(
+            "{chunk_name} must return a Lua table (got {})",
+            other.type_name()
+        )),
+    }
+}
+
+fn load_lua_table_recursive(
+    lua: &Lua,
     path: &Path,
     visited: &mut HashSet<PathBuf>,
     watched: &mut Vec<PathBuf>,
-) -> Result<toml::map::Map<String, toml::Value>> {
+) -> Result<LuaTable> {
     let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if !visited.insert(canonical.clone()) {
         warn!(path = %canonical.display(), "ignoring cyclic config include");
-        return Ok(toml::map::Map::new());
+        return lua
+            .create_table()
+            .map_err(|e| anyhow!("failed to create Lua table: {e}"));
     }
     watched.push(canonical.clone());
 
     let content = fs::read_to_string(&canonical)
         .with_context(|| format!("failed to read config file {}", canonical.display()))?;
-    let mut table: toml::map::Map<String, toml::Value> = toml::from_str(&content)
-        .with_context(|| format!("invalid TOML syntax in {}", canonical.display()))?;
+    let chunk_name = canonical.display().to_string();
+    let table = eval_lua_table(lua, &content, &chunk_name)?;
 
-    let includes: Vec<String> = table
-        .remove("include")
-        .and_then(|v| match v {
-            toml::Value::Array(arr) => Some(
-                arr.into_iter()
-                    .filter_map(|item| item.as_str().map(str::to_string))
-                    .collect(),
-            ),
-            _ => None,
-        })
-        .unwrap_or_default();
+    let mut includes = Vec::new();
+    if let Ok(LuaValue::Table(inc_tbl)) = table.get::<LuaValue>("include") {
+        for s in inc_tbl.sequence_values::<String>().flatten() {
+            includes.push(s);
+        }
+    }
+    let _ = table.set("include", LuaValue::Nil);
 
     let base_dir = canonical.parent().unwrap_or_else(|| Path::new("."));
-    let mut acc = toml::map::Map::new();
+    let acc = lua
+        .create_table()
+        .map_err(|e| anyhow!("failed to create accumulator table: {e}"))?;
 
     for inc in includes {
         let inc_path = resolve_include_path(base_dir, &inc);
@@ -365,12 +389,12 @@ fn load_table_recursive(
             warn!(path = %inc_path.display(), "included config file not found, skipping");
             continue;
         }
-        let child = load_table_recursive(&inc_path, visited, watched)?;
-        merge_toml_tables(&mut acc, child);
+        let child = load_lua_table_recursive(lua, &inc_path, visited, watched)?;
+        merge_lua_tables(&acc, &child)?;
     }
 
     // Main file values override included files so the root config stays authoritative.
-    merge_toml_tables(&mut acc, table);
+    merge_lua_tables(&acc, &table)?;
     Ok(acc)
 }
 
@@ -388,25 +412,327 @@ fn resolve_include_path(base_dir: &Path, raw: &str) -> PathBuf {
     }
 }
 
-fn merge_toml_tables(
-    base: &mut toml::map::Map<String, toml::Value>,
-    overlay: toml::map::Map<String, toml::Value>,
-) {
-    for (k, v) in overlay {
-        match (base.get_mut(&k), v) {
-            (Some(toml::Value::Table(base_tbl)), toml::Value::Table(overlay_tbl)) => {
-                merge_toml_tables(base_tbl, overlay_tbl);
-            }
-            (Some(toml::Value::Array(base_arr)), toml::Value::Array(overlay_arr))
-                if k == "exec_once" =>
-            {
-                base_arr.extend(overlay_arr);
+fn is_lua_array(tbl: &LuaTable) -> bool {
+    tbl.raw_len() > 0 && tbl.get::<LuaValue>(1).is_ok_and(|v| !v.is_nil())
+}
+
+fn merge_lua_tables(base: &LuaTable, overlay: &LuaTable) -> Result<()> {
+    for pair in overlay.pairs::<LuaValue, LuaValue>() {
+        let (k, v) = pair.map_err(|e| anyhow!("failed to iterate Lua table: {e}"))?;
+        let key_str = match &k {
+            LuaValue::String(s) => s.to_str().ok().map(|s| s.to_string()),
+            _ => None,
+        };
+        let existing = base
+            .get::<LuaValue>(k.clone())
+            .map_err(|e| anyhow!("failed to read Lua table key: {e}"))?;
+
+        match (existing, v) {
+            (LuaValue::Table(base_tbl), LuaValue::Table(overlay_tbl)) => {
+                if matches!(key_str.as_deref(), Some("size" | "position")) {
+                    base.set(k, overlay_tbl)
+                        .map_err(|e| anyhow!("failed to assign Lua key: {e}"))?;
+                } else if key_str.as_deref() == Some("exec_once")
+                    || (key_str.as_deref() == Some("window_rules")
+                        && is_lua_array(&base_tbl)
+                        && is_lua_array(&overlay_tbl))
+                {
+                    for (idx, item) in
+                        (base_tbl.raw_len() + 1..).zip(overlay_tbl.sequence_values::<LuaValue>())
+                    {
+                        let item =
+                            item.map_err(|e| anyhow!("failed to read Lua array item: {e}"))?;
+                        base_tbl
+                            .set(idx, item)
+                            .map_err(|e| anyhow!("failed to append Lua array item: {e}"))?;
+                    }
+                } else {
+                    merge_lua_tables(&base_tbl, &overlay_tbl)?;
+                }
             }
             (_, other) => {
-                base.insert(k, other);
+                base.set(k, other)
+                    .map_err(|e| anyhow!("failed to assign Lua key: {e}"))?;
             }
         }
     }
+    Ok(())
+}
+
+fn opt_string(tbl: &LuaTable, key: &str) -> Option<String> {
+    match tbl.get::<LuaValue>(key).ok()? {
+        LuaValue::String(s) => s.to_str().ok().map(|v| v.to_string()),
+        _ => None,
+    }
+}
+
+fn opt_bool(tbl: &LuaTable, key: &str) -> Option<bool> {
+    match tbl.get::<LuaValue>(key).ok()? {
+        LuaValue::Boolean(b) => Some(b),
+        _ => None,
+    }
+}
+
+fn opt_i32(tbl: &LuaTable, key: &str) -> Option<i32> {
+    match tbl.get::<LuaValue>(key).ok()? {
+        LuaValue::Integer(n) => Some(n as i32),
+        LuaValue::Number(f) => Some(f.round() as i32),
+        _ => None,
+    }
+}
+
+fn opt_u32(tbl: &LuaTable, key: &str) -> Option<u32> {
+    match tbl.get::<LuaValue>(key).ok()? {
+        LuaValue::Integer(n) if n >= 0 => Some(n as u32),
+        LuaValue::Number(f) if f >= 0.0 => Some(f.round() as u32),
+        _ => None,
+    }
+}
+
+fn opt_f64(tbl: &LuaTable, key: &str) -> Option<f64> {
+    match tbl.get::<LuaValue>(key).ok()? {
+        LuaValue::Number(f) => Some(f),
+        LuaValue::Integer(n) => Some(n as f64),
+        _ => None,
+    }
+}
+
+fn opt_i32_pair(tbl: &LuaTable, key: &str) -> Option<[i32; 2]> {
+    let LuaValue::Table(arr) = tbl.get::<LuaValue>(key).ok()? else {
+        return None;
+    };
+    let a = match arr.get::<LuaValue>(1).ok()? {
+        LuaValue::Integer(n) => n as i32,
+        LuaValue::Number(f) => f.round() as i32,
+        _ => return None,
+    };
+    let b = match arr.get::<LuaValue>(2).ok()? {
+        LuaValue::Integer(n) => n as i32,
+        LuaValue::Number(f) => f.round() as i32,
+        _ => return None,
+    };
+    Some([a, b])
+}
+
+fn extract_string_map(tbl: &LuaTable) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for pair in tbl.pairs::<String, LuaValue>().flatten() {
+        let (k, v) = pair;
+        let val = match v {
+            LuaValue::String(s) => s.to_str().ok().map(|x| x.to_string()),
+            LuaValue::Integer(n) => Some(n.to_string()),
+            LuaValue::Number(f) => Some(f.to_string()),
+            LuaValue::Boolean(b) => Some(b.to_string()),
+            _ => None,
+        };
+        if let Some(s) = val {
+            map.insert(k, s);
+        }
+    }
+    map
+}
+
+fn extract_window_rule(tbl: &LuaTable) -> WindowRuleConfig {
+    WindowRuleConfig {
+        match_class: opt_string(tbl, "match_class"),
+        match_title: opt_string(tbl, "match_title"),
+        match_xwayland: opt_bool(tbl, "match_xwayland"),
+        match_float: opt_bool(tbl, "match_float"),
+        float: opt_bool(tbl, "float"),
+        size: opt_i32_pair(tbl, "size"),
+        position: opt_i32_pair(tbl, "position"),
+        workspace: opt_u32(tbl, "workspace"),
+        no_focus: opt_bool(tbl, "no_focus").unwrap_or(false),
+        suppress_maximize: opt_bool(tbl, "suppress_maximize").unwrap_or(false),
+    }
+}
+
+fn extract_raw_config(root: &LuaTable) -> Result<RawConfig> {
+    let mut raw = RawConfig::default();
+
+    if let Ok(LuaValue::Table(t)) = root.get::<LuaValue>("exec_once") {
+        for item in t.sequence_values::<String>().flatten() {
+            raw.exec_once.push(item);
+        }
+    }
+
+    if let Ok(LuaValue::Table(t)) = root.get::<LuaValue>("vars") {
+        raw.vars = extract_string_map(&t);
+    }
+
+    if let Ok(LuaValue::Table(t)) = root.get::<LuaValue>("env") {
+        raw.env = extract_string_map(&t);
+    }
+
+    if let Ok(LuaValue::Table(t)) = root.get::<LuaValue>("general") {
+        let g = &mut raw.general;
+        if let Some(v) = opt_string(&t, "layout") {
+            g.layout = v;
+        }
+        if let Some(v) = opt_i32(&t, "gaps_in") {
+            g.gaps_in = v;
+        }
+        if let Some(v) = opt_i32(&t, "gaps_out") {
+            g.gaps_out = v;
+        }
+        if let Some(v) = opt_i32(&t, "border_size") {
+            g.border_size = v;
+        }
+        if let Some(v) = opt_string(&t, "active_border") {
+            g.active_border = v;
+        }
+        if let Some(v) = opt_string(&t, "inactive_border") {
+            g.inactive_border = v;
+        }
+        if let Some(v) = opt_string(&t, "background") {
+            g.background = v;
+        }
+        if let Some(v) = opt_bool(&t, "focus_follows_mouse") {
+            g.focus_follows_mouse = v;
+        }
+        if let Some(v) = opt_bool(&t, "resize_on_border") {
+            g.resize_on_border = v;
+        }
+        if let Some(v) = opt_bool(&t, "allow_tearing") {
+            g.allow_tearing = v;
+        }
+        if let Some(v) = opt_bool(&t, "xwayland") {
+            g.xwayland = v;
+        }
+    }
+
+    if let Ok(LuaValue::Table(t)) = root.get::<LuaValue>("dwindle") {
+        let d = &mut raw.dwindle;
+        if let Some(v) = opt_bool(&t, "preserve_split") {
+            d.preserve_split = v;
+        }
+        if let Some(v) = opt_bool(&t, "smart_split") {
+            d.smart_split = v;
+        }
+        if let Some(v) = opt_f64(&t, "default_split_ratio") {
+            d.default_split_ratio = v as f32;
+        }
+    }
+
+    if let Ok(LuaValue::Table(t)) = root.get::<LuaValue>("input") {
+        let i = &mut raw.input;
+        if let Some(v) = opt_string(&t, "kb_layout") {
+            i.kb_layout = v;
+        }
+        if let Some(v) = opt_string(&t, "kb_variant") {
+            i.kb_variant = v;
+        }
+        if let Some(v) = opt_string(&t, "kb_options") {
+            i.kb_options = v;
+        }
+        if let Some(v) = opt_i32(&t, "repeat_rate") {
+            i.repeat_rate = v;
+        }
+        if let Some(v) = opt_i32(&t, "repeat_delay") {
+            i.repeat_delay = v;
+        }
+        if let Some(v) = opt_bool(&t, "numlock_by_default") {
+            i.numlock_by_default = v;
+        }
+        if let Some(v) = opt_f64(&t, "sensitivity") {
+            i.sensitivity = v;
+        }
+        if let Some(v) = opt_string(&t, "accel_profile") {
+            i.accel_profile = v;
+        }
+        if let Some(v) = opt_bool(&t, "natural_scroll") {
+            i.natural_scroll = v;
+        }
+        if let Ok(LuaValue::Table(tp)) = t.get::<LuaValue>("touchpad") {
+            let mut tc = TouchpadConfig::default();
+            if let Some(v) = opt_bool(&tp, "natural_scroll") {
+                tc.natural_scroll = v;
+            }
+            if let Some(v) = opt_bool(&tp, "clickfinger_behavior") {
+                tc.clickfinger_behavior = v;
+            }
+            if let Some(v) = opt_f64(&tp, "scroll_factor") {
+                tc.scroll_factor = v;
+            }
+            if let Some(v) = opt_bool(&tp, "disable_while_typing") {
+                tc.disable_while_typing = v;
+            }
+            if let Some(v) = opt_bool(&tp, "tap_to_click") {
+                tc.tap_to_click = v;
+            }
+            i.touchpad = tc;
+        }
+    }
+
+    if let Ok(LuaValue::Table(t)) = root.get::<LuaValue>("monitors") {
+        for (name, val) in t.pairs::<String, LuaValue>().flatten() {
+            if let LuaValue::Table(mt) = val {
+                let mut mcfg = MonitorConfig::default();
+                if let Some(v) = opt_string(&mt, "mode") {
+                    mcfg.mode = Some(v);
+                }
+                if let Some(v) = opt_string(&mt, "position") {
+                    mcfg.position = Some(v);
+                }
+                if let Some(v) = opt_f64(&mt, "scale") {
+                    mcfg.scale = v;
+                }
+                raw.monitors.insert(name, mcfg);
+            }
+        }
+    }
+
+    if let Ok(LuaValue::Table(t)) = root.get::<LuaValue>("window_rules") {
+        if is_lua_array(&t) {
+            for (idx, val) in t.sequence_values::<LuaValue>().flatten().enumerate() {
+                if let LuaValue::Table(rt) = val {
+                    let name =
+                        opt_string(&rt, "name").unwrap_or_else(|| format!("rule-{}", idx + 1));
+                    raw.window_rules.push((name, extract_window_rule(&rt)));
+                }
+            }
+        } else {
+            let mut map_rules: BTreeMap<String, WindowRuleConfig> = BTreeMap::new();
+            for (name, val) in t.pairs::<String, LuaValue>().flatten() {
+                if let LuaValue::Table(rt) = val {
+                    map_rules.insert(name, extract_window_rule(&rt));
+                }
+            }
+            raw.window_rules.extend(map_rules);
+        }
+    }
+
+    if let Ok(LuaValue::Table(t)) = root.get::<LuaValue>("binds") {
+        for (chord, val) in t.pairs::<String, LuaValue>().flatten() {
+            match val {
+                LuaValue::String(s) => {
+                    if let Ok(action) = s.to_str() {
+                        raw.binds
+                            .insert(chord, BindValue::Simple(action.to_string()));
+                    }
+                }
+                LuaValue::Table(bt) => {
+                    if let Some(action) = opt_string(&bt, "action") {
+                        let locked = opt_bool(&bt, "locked").unwrap_or(false);
+                        let repeat = opt_bool(&bt, "repeat_key")
+                            .or_else(|| opt_bool(&bt, "repeat"))
+                            .unwrap_or(false);
+                        raw.binds.insert(
+                            chord,
+                            BindValue::Detailed {
+                                action,
+                                locked,
+                                repeat,
+                            },
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(raw)
 }
 
 pub fn expand_vars(input: &str, vars: &BTreeMap<String, String>) -> String {
@@ -606,15 +932,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_ezwm_toml_parses_completely() {
-        let cfg = parse_toml_str(DEFAULT_CONFIG_TOML).expect("default ezwm.toml must parse");
+    fn default_ezwm_lua_parses_completely() {
+        let cfg = parse_lua_str(DEFAULT_CONFIG_LUA).expect("default ezwm.lua must parse");
         assert_eq!(cfg.general.gaps_in, 5);
         assert_eq!(cfg.general.gaps_out, 10);
         assert_eq!(cfg.general.border_size, 2);
+        assert!(!cfg.general.xwayland);
+        assert!(!cfg.input.natural_scroll);
+        assert!(cfg.input.touchpad.natural_scroll);
         assert_eq!(cfg.window_rules.len(), 5);
         assert!(cfg.binds.len() >= 40);
 
-        // Verify variable expansion ($browser_private before $browser).
+        // Verify Lua local variable interpolation.
         assert!(cfg
             .binds
             .iter()
@@ -632,33 +961,38 @@ mod tests {
         fs::create_dir_all(dir.join("custom")).unwrap();
 
         fs::write(
-            dir.join("custom/binds.toml"),
+            dir.join("custom/binds.lua"),
             r#"
-[general]
-gaps_in = 12
-gaps_out = 20
-
-[binds]
-"SUPER + A" = "exec echo from-include"
+return {
+  general = {
+    gaps_in = 12,
+    gaps_out = 20,
+  },
+  binds = {
+    ["SUPER + A"] = "exec echo from-include",
+  },
+}
 "#,
         )
         .unwrap();
 
         fs::write(
-            dir.join("ezwm.toml"),
+            dir.join("ezwm.lua"),
             r#"
-include = ["custom/binds.toml"]
-
-[general]
-gaps_in = 4
-
-[binds]
-"SUPER + B" = "close"
+return {
+  include = { "custom/binds.lua" },
+  general = {
+    gaps_in = 4,
+  },
+  binds = {
+    ["SUPER + B"] = "close",
+  },
+}
 "#,
         )
         .unwrap();
 
-        let cfg = load_from_file(&dir.join("ezwm.toml")).unwrap();
+        let cfg = load_from_file(&dir.join("ezwm.lua")).unwrap();
         assert_eq!(cfg.general.gaps_in, 4); // overridden by root
         assert_eq!(cfg.general.gaps_out, 20); // inherited from include
         assert_eq!(cfg.watched_files.len(), 2);
@@ -704,7 +1038,7 @@ gaps_in = 4
     fn ensure_default_config_creates_file_when_missing() {
         let dir = std::env::temp_dir().join(format!("ezwm_autocfg_create_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let cfg_path = dir.join("ezwm/ezwm.toml");
+        let cfg_path = dir.join("ezwm/ezwm.lua");
 
         let created = ensure_default_config_file(&cfg_path).unwrap();
         assert!(created);
@@ -712,6 +1046,7 @@ gaps_in = 4
 
         let loaded = load_from_file(&cfg_path).unwrap();
         assert_eq!(loaded.general.gaps_in, 5);
+        assert!(!loaded.general.xwayland);
         assert!(!loaded.input.natural_scroll);
         assert!(loaded.input.touchpad.natural_scroll);
         assert_eq!(loaded.watched_files.len(), 1);
@@ -724,8 +1059,8 @@ gaps_in = 4
         let dir = std::env::temp_dir().join(format!("ezwm_autocfg_keep_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let cfg_path = dir.join("ezwm.toml");
-        fs::write(&cfg_path, "[general]\ngaps_in = 99\n").unwrap();
+        let cfg_path = dir.join("ezwm.lua");
+        fs::write(&cfg_path, "return { general = { gaps_in = 99 } }\n").unwrap();
 
         let created = ensure_default_config_file(&cfg_path).unwrap();
         assert!(!created);

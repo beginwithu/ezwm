@@ -487,6 +487,11 @@ impl EzwmState {
         let mut command = Command::new("sh");
         command.arg("-c").arg(cmd);
         command.env("WAYLAND_DISPLAY", &self.socket_name);
+        if crate::PINNED_EGL_VENDOR_INTERNALLY.load(std::sync::atomic::Ordering::Relaxed)
+            && !self.config.env.contains_key("__EGL_VENDOR_LIBRARY_FILENAMES")
+        {
+            command.env_remove("__EGL_VENDOR_LIBRARY_FILENAMES");
+        }
         #[cfg(feature = "xwayland")]
         if let Some(ref disp) = self.x11_display {
             command.env("DISPLAY", disp);
@@ -551,11 +556,12 @@ impl EzwmState {
                     path = %path.display(),
                     binds = self.config.binds.len(),
                     rules = self.config.window_rules.len(),
-                    "hot-reloaded ezwm.toml"
+                    "hot-reloaded ezwm.lua"
                 );
                 self.apply_monitor_layout_from_config();
                 self.relayout();
                 self.needs_redraw = true;
+                crate::trim_heap();
                 Some(watched)
             }
             Err(err) => {
@@ -1830,7 +1836,7 @@ mod tests {
     fn make_test_state() -> (Display<EzwmState>, EventLoop<'static, ()>, EzwmState) {
         let event_loop: EventLoop<()> = EventLoop::try_new().unwrap();
         let display: Display<EzwmState> = Display::new().unwrap();
-        let cfg = crate::config::parse_toml_str(crate::config::DEFAULT_CONFIG_TOML).unwrap();
+        let cfg = crate::config::parse_lua_str(crate::config::DEFAULT_CONFIG_LUA).unwrap();
         let state = EzwmState::new(
             display.handle(),
             event_loop.get_signal(),
@@ -1940,7 +1946,7 @@ mod tests {
         let socket = ListeningSocketSource::new_auto().unwrap();
         let socket_name = socket.socket_name().to_os_string();
 
-        let cfg = crate::config::parse_toml_str(crate::config::DEFAULT_CONFIG_TOML).unwrap();
+        let cfg = crate::config::parse_lua_str(crate::config::DEFAULT_CONFIG_LUA).unwrap();
         let mut state = EzwmState::new(
             dh.clone(),
             signal,

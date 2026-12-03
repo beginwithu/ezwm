@@ -237,6 +237,7 @@ pub fn run(config_override: Option<PathBuf>) -> Result<()> {
 
     // Render the initial frame before entering the blocking epoll event loop.
     render_frame(&mut data);
+    crate::trim_heap();
 
     event_loop.run(None, &mut data, |data| {
         if let Err(err) = data.display.dispatch_clients(&mut data.state) {
