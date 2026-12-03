@@ -32,12 +32,15 @@ use smithay::{
         compositor::{with_states, CompositorClientState, CompositorState},
         cursor_shape::CursorShapeManagerState,
         dmabuf::DmabufState,
+        fractional_scale::{with_fractional_scale, FractionalScaleManagerState},
+        idle_inhibit::IdleInhibitManagerState,
         output::OutputManagerState,
         selection::{
             data_device::DataDeviceState,
             primary_selection::PrimarySelectionState,
             wlr_data_control::DataControlState,
         },
+        session_lock::{LockSurface, SessionLockManagerState},
         shell::{
             wlr_layer::{
                 KeyboardInteractivity, Layer, LayerSurfaceCachedState, WlrLayerShellState,
@@ -64,6 +67,7 @@ use crate::{
     config::{
         load_from_file, parse_monitor_position, Action, Config, MonitorTarget, WorkspaceTarget,
     },
+    handlers::{screencopy::ScreencopyState, workspace_ext::ExtWorkspaceState},
     layout::{Direction, Rect, WindowId},
     monitors::{sort_monitors, ModeInfo, MonitorInfo},
     render::{CursorManager, WindowBorder},
@@ -130,6 +134,16 @@ pub struct EzwmState {
     pub xdg_activation_state: XdgActivationState,
     #[allow(dead_code)]
     pub viewporter_state: ViewporterState,
+    pub session_lock_state: SessionLockManagerState,
+    pub session_locked: bool,
+    pub lock_surfaces: HashMap<String, LockSurface>,
+    #[allow(dead_code)]
+    pub idle_inhibit_state: IdleInhibitManagerState,
+    pub idle_inhibitors: HashSet<ObjectId>,
+    #[allow(dead_code)]
+    pub fractional_scale_state: FractionalScaleManagerState,
+    pub ext_workspace: ExtWorkspaceState,
+    pub screencopy: ScreencopyState,
     #[cfg(feature = "xwayland")]
     pub xwayland_shell_state: XWaylandShellState,
     #[cfg(feature = "xwayland")]
@@ -198,6 +212,11 @@ impl EzwmState {
             });
         let xdg_activation_state = XdgActivationState::new::<Self>(&display_handle);
         let viewporter_state = ViewporterState::new::<Self>(&display_handle);
+        let session_lock_state = SessionLockManagerState::new::<Self, _>(&display_handle, |_| true);
+        let idle_inhibit_state = IdleInhibitManagerState::new::<Self>(&display_handle);
+        let fractional_scale_state = FractionalScaleManagerState::new::<Self>(&display_handle);
+        let ext_workspace = ExtWorkspaceState::new(&display_handle);
+        let screencopy = ScreencopyState::new(&display_handle);
         #[cfg(feature = "xwayland")]
         let xwayland_shell_state = XWaylandShellState::new::<Self>(&display_handle);
 
@@ -242,6 +261,14 @@ impl EzwmState {
             data_control_state,
             xdg_activation_state,
             viewporter_state,
+            session_lock_state,
+            session_locked: false,
+            lock_surfaces: HashMap::new(),
+            idle_inhibit_state,
+            idle_inhibitors: HashSet::new(),
+            fractional_scale_state,
+            ext_workspace,
+            screencopy,
             #[cfg(feature = "xwayland")]
             xwayland_shell_state,
             #[cfg(feature = "xwayland")]
@@ -329,6 +356,7 @@ impl EzwmState {
             self.active_output = name.clone();
         }
         self.relayout_output(&name);
+        self.sync_ext_workspaces();
     }
 
     #[allow(dead_code)]
@@ -339,6 +367,7 @@ impl EzwmState {
         }
         self.visible_borders_by_output.remove(output_name);
         self.output_modes.remove(output_name);
+        self.lock_surfaces.remove(output_name);
         if self.active_output == output_name {
             self.active_output = self
                 .outputs
@@ -347,6 +376,7 @@ impl EzwmState {
                 .unwrap_or_default();
         }
         self.relayout();
+        self.sync_ext_workspaces();
     }
 
     pub fn apply_monitor_layout_from_config(&mut self) {
@@ -380,6 +410,14 @@ impl EzwmState {
             );
             self.space.map_output(&output, loc);
             layer_map_for_output(&output).arrange();
+
+            for win in self.space.elements() {
+                if let Some(surf) = win.wl_surface() {
+                    with_states(&surf, |states| {
+                        with_fractional_scale(states, |fs| fs.set_preferred_scale(scale));
+                    });
+                }
+            }
         }
     }
 
@@ -1204,6 +1242,7 @@ impl EzwmState {
                 self.space.raise_element(win, false);
             }
         }
+        self.sync_ext_workspaces();
         self.needs_redraw = true;
     }
 
@@ -1263,6 +1302,15 @@ impl EzwmState {
             layer.send_frame(output, elapsed, Some(Duration::ZERO), |_, _| {
                 Some(output.clone())
             });
+        }
+        if let Some(lock_surf) = self.lock_surfaces.get(&output.name()) {
+            smithay::desktop::utils::send_frames_surface_tree(
+                lock_surf.wl_surface(),
+                output,
+                elapsed,
+                Some(Duration::ZERO),
+                |_, _| Some(output.clone()),
+            );
         }
         if let CursorImageStatus::Surface(ref surf) = self.cursor_status {
             smithay::desktop::utils::send_frames_surface_tree(
@@ -1352,16 +1400,35 @@ impl EzwmState {
 
     pub fn switch_workspace(&mut self, target: WorkspaceTarget) {
         let out = self.active_output.clone();
-        let next = self.workspaces.output_mut(&out).switch_workspace(target);
+        self.switch_workspace_inner(&out, target);
+    }
+
+    pub fn switch_workspace_on_output(&mut self, output_name: &str, ws_num: u32) {
+        if self.output_by_name(output_name).is_none() {
+            return;
+        }
+        self.active_output = output_name.to_string();
+        self.switch_workspace_inner(output_name, WorkspaceTarget::Number(ws_num));
+    }
+
+    fn switch_workspace_inner(&mut self, out: &str, target: WorkspaceTarget) {
+        let next = self.workspaces.output_mut(out).switch_workspace(target);
         debug!(output = %out, workspace = next, "switched workspace");
         self.pointer_grab = None;
         self.focused_layer = None;
         self.focused_window = self
             .workspaces
-            .output(&out)
+            .output(out)
             .and_then(|o| o.active_workspace().any_window());
-        self.relayout_output(&out);
+        self.relayout_output(out);
         self.sync_keyboard_focus(SERIAL_COUNTER.next_serial());
+    }
+
+    pub fn lock_surface_under_pointer(&self) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let out = self.active_output_obj()?;
+        let lock_surf = self.lock_surfaces.get(&out.name())?;
+        let geo = self.space.output_geometry(out)?;
+        Some((lock_surf.wl_surface().clone(), geo.loc.to_f64()))
     }
 
     pub fn move_focused_to_workspace(&mut self, target: WorkspaceId) {
@@ -2049,6 +2116,18 @@ mod tests {
             stderr.contains("wp_cursor_shape_manager_v1"),
             "foot must see and bind wp_cursor_shape_manager_v1; stderr:\n{stderr}"
         );
+        for global in [
+            "ext_workspace_manager_v1",
+            "ext_session_lock_manager_v1",
+            "zwp_idle_inhibit_manager_v1",
+            "wp_fractional_scale_manager_v1",
+            "zwlr_screencopy_manager_v1",
+        ] {
+            assert!(
+                stderr.contains(global),
+                "client registry must advertise {global}; stderr:\n{stderr}"
+            );
+        }
         assert!(
             !stderr.contains("does not implement server-side cursors"),
             "foot must NOT complain about missing server-side cursors; stderr:\n{stderr}"

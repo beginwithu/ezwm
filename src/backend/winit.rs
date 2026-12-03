@@ -250,6 +250,14 @@ pub fn run(config_override: Option<PathBuf>) -> Result<()> {
             render_frame(data);
         }
 
+        if !data.state.screencopy.pending.is_empty() {
+            crate::handlers::screencopy::process_screencopy_for_output(
+                &data.output,
+                &mut data.state,
+                data.backend.renderer(),
+            );
+        }
+
         if let Err(err) = data.display.flush_clients() {
             error!(?err, "flush_clients error");
         }

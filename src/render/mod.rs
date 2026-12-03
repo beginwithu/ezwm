@@ -38,11 +38,25 @@ render_elements! {
 }
 
 /// Collects all render elements for `output` in strict Wayland Z-order (front-to-back):
-/// Cursor -> Overlay -> Top -> Window borders & Space windows -> Bottom -> Background.
+/// Cursor -> Overlay -> Top -> Interleaved Space windows & borders -> Bottom -> Background.
+/// When the session is locked (`ext-session-lock-v1`), only the cursor and lock surface render.
 pub fn collect_output_elements<R>(
     output: &Output,
     state: &mut EzwmState,
     renderer: &mut R,
+) -> Vec<EzwmRenderElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    collect_output_elements_with_cursor(output, state, renderer, true)
+}
+
+pub fn collect_output_elements_with_cursor<R>(
+    output: &Output,
+    state: &mut EzwmState,
+    renderer: &mut R,
+    include_cursor: bool,
 ) -> Vec<EzwmRenderElement<R>>
 where
     R: Renderer + ImportAll + ImportMem,
@@ -54,8 +68,27 @@ where
     let mut elements: Vec<EzwmRenderElement<R>> = Vec::new();
 
     // 0. Mouse cursor (topmost, marked Kind::Cursor so DrmCompositor can use hardware cursor plane)
-    if let Some(geo) = output_geo {
-        append_cursor_elements(state, renderer, geo, scale_f, &mut elements);
+    if include_cursor {
+        if let Some(geo) = output_geo {
+            append_cursor_elements(state, renderer, geo, scale_f, &mut elements);
+        }
+    }
+
+    // Privacy guard: when locked via ext-session-lock-v1, never render windows or normal layers.
+    if state.session_locked {
+        if let Some(lock_surf) = state.lock_surfaces.get(&output.name()) {
+            let lock_elems: Vec<WaylandSurfaceRenderElement<R>> =
+                render_elements_from_surface_tree(
+                    renderer,
+                    lock_surf.wl_surface(),
+                    Point::from((0, 0)),
+                    scale_f,
+                    1.0,
+                    Kind::Unspecified,
+                );
+            elements.extend(lock_elems.into_iter().map(EzwmRenderElement::Wayland));
+        }
+        return elements;
     }
 
     let layer_map = layer_map_for_output(output);

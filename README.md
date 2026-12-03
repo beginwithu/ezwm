@@ -7,7 +7,7 @@ A lightweight Wayland tiling window manager written in Rust on top of Smithay. I
 ### Arch Linux dependencies
 
 ```sh
-sudo pacman -S --needed rustup seatd wayland libinput libxkbcommon mesa libdrm systemd-libs xorg-xwayland
+sudo pacman -S --needed rustup seatd wayland libinput libxkbcommon mesa libdrm systemd-libs xorg-xwayland xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
 rustup default stable
 ```
 
@@ -24,6 +24,7 @@ The installer builds the release binary and places:
 - the binary at `/usr/local/bin/ezwm`
 - the Wayland session entry at `/usr/share/wayland-sessions/ezwm.desktop`
 - the default config at `~/.config/ezwm/ezwm.lua` (skipped if you already have one)
+- the screenshare portal config at `~/.config/xdg-desktop-portal/ezwm-portals.conf`
 
 You can also install to a custom prefix or uninstall later:
 
@@ -131,7 +132,8 @@ Default keybindings (editable in `~/.config/ezwm/ezwm.lua`):
 - Independent workspaces 1 to 10 per monitor plus named scratchpad workspaces
 - Lua 5.4 config with instant live reload on save and zero idle Lua memory overhead
 - Multi-monitor support with hotplug, custom refresh rates, scaling, and `ezwm monitors`
-- Works with common Wayland bars, launchers, wallpapers, and clipboards (Waybar, fuzzel, wofi, swaybg, mako, cliphist)
+- Works with Wayland shells, bars, launchers, lockscreens, and clipboards (Noctalia, Waybar, fuzzel, wofi, swaybg, mako, cliphist)
+- Screensharing and screenshots via `xdg-desktop-portal-wlr` (`zwlr-screencopy-v1`) and `grim`
 - Optional XWayland support (`xwayland = true`) for X11 apps, Steam, and Wine
 - 0% idle CPU usage and low memory footprint
 - Built-in nested mode (`winit`) for testing without leaving your current desktop

@@ -14,7 +14,7 @@ use smithay::{
         drm::{
             compositor::{DrmCompositor, FrameFlags},
             exporter::gbm::GbmFramebufferExporter,
-            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode,
+            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, NodeType,
         },
         egl::{EGLContext, EGLDisplay},
         input::InputEvent,
@@ -36,7 +36,7 @@ use smithay::{
         wayland_server::{backend::GlobalId, Display},
     },
     utils::{DeviceFd, Point, Transform},
-    wayland::socket::ListeningSocketSource,
+    wayland::{dmabuf::DmabufFeedbackBuilder, socket::ListeningSocketSource},
 };
 use tracing::{debug, error, info, warn};
 
@@ -317,6 +317,7 @@ pub fn run(config_override: Option<PathBuf>) -> Result<()> {
     #[cfg(feature = "xwayland")]
     crate::handlers::xwayland::setup_xwayland(&mut data, &loop_handle);
 
+    export_session_environment(&socket_name);
     data.state.run_exec_once();
     crate::trim_heap();
     info!(
@@ -343,6 +344,7 @@ pub fn run(config_override: Option<PathBuf>) -> Result<()> {
 
         if data.active {
             render_all_outputs(data);
+            process_all_screencopy(data);
         }
 
         if let Err(err) = data.display.flush_clients() {
@@ -381,12 +383,43 @@ fn init_gpu(
     let renderer =
         unsafe { GlesRenderer::new(egl_context) }.context("failed to initialize GlesRenderer")?;
 
-    // Advertise zwp_linux_dmabuf_v1 so hardware-accelerated Wayland apps get zero-copy buffers.
+    // Advertise zwp_linux_dmabuf_v1 v4 with default feedback (`main_device` render node)
+    // so NVIDIA & Mesa Wayland clients select hardware EGL instead of falling back to llvmpipe.
     let dmabuf_formats = renderer.dmabuf_formats();
-    let _dmabuf_global = data
-        .state
-        .dmabuf_state
-        .create_global::<EzwmState>(&data.display.handle(), dmabuf_formats);
+    let render_dev_id = DrmNode::from_path(path)
+        .ok()
+        .and_then(|node| {
+            node.node_with_type(NodeType::Render)
+                .and_then(Result::ok)
+                .or(Some(node))
+        })
+        .map(|n| n.dev_id());
+
+    let advertised_v4 = render_dev_id
+        .and_then(|render_id| {
+            DmabufFeedbackBuilder::new(render_id, dmabuf_formats.clone())
+                .build()
+                .ok()
+        })
+        .map(|feedback| {
+            let _dmabuf_global = data
+                .state
+                .dmabuf_state
+                .create_global_with_default_feedback::<EzwmState>(
+                    &data.display.handle(),
+                    &feedback,
+                );
+        })
+        .is_some();
+
+    if advertised_v4 {
+        info!("advertised zwp_linux_dmabuf_v1 v4 feedback for hardware GPU clients");
+    } else {
+        let _dmabuf_global = data
+            .state
+            .dmabuf_state
+            .create_global::<EzwmState>(&data.display.handle(), dmabuf_formats);
+    }
 
     loop_handle
         .insert_source(drm_notifier, |event, _, data: &mut UdevData| match event {
@@ -744,6 +777,23 @@ fn render_all_outputs(data: &mut UdevData) {
     }
 }
 
+fn process_all_screencopy(data: &mut UdevData) {
+    if data.state.screencopy.pending.is_empty() {
+        return;
+    }
+    let Some(gpu) = &mut data.gpu else {
+        return;
+    };
+    let outputs: Vec<Output> = gpu.surfaces.values().map(|s| s.output.clone()).collect();
+    for output in outputs {
+        crate::handlers::screencopy::process_screencopy_for_output(
+            &output,
+            &mut data.state,
+            &mut gpu.renderer,
+        );
+    }
+}
+
 fn configure_libinput_device(device: &mut libinput::Device, cfg: &InputConfig) {
     let is_touchpad = device.config_tap_finger_count() > 0;
 
@@ -781,6 +831,27 @@ fn configure_libinput_device(device: &mut libinput::Device, cfg: &InputConfig) {
     } else if device.config_scroll_has_natural_scroll() {
         // Keep regular mouse wheel direction independent from touchpad natural scrolling.
         let _ = device.config_scroll_set_natural_scroll_enabled(cfg.natural_scroll);
+    }
+}
+
+/// Exports `WAYLAND_DISPLAY` and `XDG_CURRENT_DESKTOP=ezwm` into the user D-Bus / systemd
+/// activation environment so `xdg-desktop-portal` and `xdg-desktop-portal-wlr` attach cleanly.
+fn export_session_environment(socket_name: &std::ffi::OsStr) {
+    let mut cmd = std::process::Command::new("dbus-update-activation-environment");
+    cmd.args([
+        "--systemd",
+        "WAYLAND_DISPLAY",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_TYPE",
+    ])
+    .env("WAYLAND_DISPLAY", socket_name)
+    .env("XDG_CURRENT_DESKTOP", "ezwm")
+    .env("XDG_SESSION_TYPE", "wayland")
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
+    if let Err(err) = cmd.spawn() {
+        debug!(?err, "dbus-update-activation-environment not available");
     }
 }
 

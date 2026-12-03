@@ -91,7 +91,7 @@ run_priv() {
     fi
 }
 
-resolve_user_config_path() {
+resolve_user_config_dir() {
     local target_home="$HOME"
     if [[ "${EUID:-$(id -u)}" -eq 0 && -n "${SUDO_USER:-}" ]]; then
         local sudo_home
@@ -103,18 +103,20 @@ resolve_user_config_path() {
 
     if [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
         if [[ "${EUID:-$(id -u)}" -eq 0 && -n "${SUDO_USER:-}" && "$XDG_CONFIG_HOME" == /root* ]]; then
-            printf '%s\n' "$target_home/.config/ezwm/ezwm.lua"
+            printf '%s\n' "$target_home/.config"
         else
-            printf '%s\n' "$XDG_CONFIG_HOME/ezwm/ezwm.lua"
+            printf '%s\n' "$XDG_CONFIG_HOME"
         fi
     else
-        printf '%s\n' "$target_home/.config/ezwm/ezwm.lua"
+        printf '%s\n' "$target_home/.config"
     fi
 }
 
 BIN_DST="$PREFIX/bin/ezwm"
 DESKTOP_DST="$WAYLAND_SESSIONS_DIR/ezwm.desktop"
-CONFIG_DST="$(resolve_user_config_path)"
+USER_CONFIG_DIR="$(resolve_user_config_dir)"
+CONFIG_DST="$USER_CONFIG_DIR/ezwm/ezwm.lua"
+PORTAL_DST="$USER_CONFIG_DIR/xdg-desktop-portal/ezwm-portals.conf"
 
 if [[ "$UNINSTALL" -eq 1 ]]; then
     if [[ -f "$BIN_DST" ]]; then
@@ -138,6 +140,7 @@ fi
 BIN_SRC="$SCRIPT_DIR/target/release/ezwm"
 DESKTOP_SRC="$SCRIPT_DIR/contrib/ezwm.desktop"
 CONFIG_SRC="$SCRIPT_DIR/config/ezwm.lua"
+PORTAL_SRC="$SCRIPT_DIR/contrib/ezwm-portals.conf"
 
 if [[ "$BUILD" -eq 1 ]]; then
     if [[ "${EUID:-$(id -u)}" -eq 0 && -n "${SUDO_USER:-}" ]]; then
@@ -171,6 +174,16 @@ else
     install -Dm644 "$CONFIG_SRC" "$CONFIG_DST"
     if [[ "${EUID:-$(id -u)}" -eq 0 && -n "${SUDO_USER:-}" ]]; then
         chown -R "$SUDO_USER:$(id -gn "$SUDO_USER")" "$(dirname "$CONFIG_DST")"
+    fi
+fi
+
+if [[ -f "$PORTAL_DST" && "$FORCE_CONFIG" -eq 0 ]]; then
+    echo "Kept existing portal config at $PORTAL_DST"
+else
+    echo "Installing xdg-desktop-portal config to $PORTAL_DST..."
+    install -Dm644 "$PORTAL_SRC" "$PORTAL_DST"
+    if [[ "${EUID:-$(id -u)}" -eq 0 && -n "${SUDO_USER:-}" ]]; then
+        chown -R "$SUDO_USER:$(id -gn "$SUDO_USER")" "$(dirname "$PORTAL_DST")"
     fi
 fi
 

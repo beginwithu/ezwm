@@ -39,7 +39,10 @@ fn handle_keyboard<B: InputBackend>(state: &mut EzwmState, event: B::KeyboardKey
         return;
     };
 
-    if !keyboard.is_grabbed() && (state.focused_window.is_some() || state.focused_layer.is_some()) {
+    if !state.session_locked
+        && !keyboard.is_grabbed()
+        && (state.focused_window.is_some() || state.focused_layer.is_some())
+    {
         state.sync_keyboard_focus(serial);
     }
 
@@ -100,7 +103,11 @@ fn match_key_bind(
     raw_syms: &[smithay::input::keyboard::Keysym],
 ) -> Option<Action> {
     let alt_as_super = state.alt_as_super;
+    let locked_only = state.session_locked;
     for bind in &state.config.binds {
+        if locked_only && !bind.locked {
+            continue;
+        }
         if let BindTrigger::Key(target_sym) = bind.trigger {
             if !bind.mods.matches(mods, alt_as_super) {
                 continue;
@@ -157,6 +164,26 @@ fn apply_pointer_position(state: &mut EzwmState, pos: Point<f64, Logical>, time_
     state.needs_redraw = true;
     state.update_active_output_from_pointer();
 
+    if state.session_locked {
+        let under = state.lock_surface_under_pointer();
+        if under.is_none() {
+            state.set_cursor_image(CursorImageStatus::default_named());
+        }
+        if let Some(pointer) = state.seat.get_pointer() {
+            pointer.motion(
+                state,
+                under,
+                &MotionEvent {
+                    location: pos,
+                    serial,
+                    time: time_msec,
+                },
+            );
+            pointer.frame(state);
+        }
+        return;
+    }
+
     if state.update_pointer_grab(pos) {
         return;
     }
@@ -210,7 +237,7 @@ fn handle_pointer_button<B: InputBackend>(state: &mut EzwmState, event: B::Point
         .get_pointer()
         .is_some_and(|p| p.is_grabbed());
 
-    if button_state == ButtonState::Pressed && !pointer_grabbed {
+    if button_state == ButtonState::Pressed && !pointer_grabbed && !state.session_locked {
         let mods = current_modifiers(state);
         if let Some(action) = match_mouse_bind(state, mods, BindTrigger::MouseButton(button)) {
             state.execute_action(action);
