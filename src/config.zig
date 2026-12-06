@@ -87,7 +87,7 @@ pub const rules = [_]WindowRule{
 pub const keys = [_]KeyBind{
     // Applications
     bind(SUPER,               c.XKB_KEY_Return, spawn("foot")),
-    bind(SUPER,               c.XKB_KEY_e,      spawn("dolphin")),
+    bind(SUPER,               c.XKB_KEY_e,      spawn("luciole")),
     bind(SUPER | SHIFT,       c.XKB_KEY_B,      spawn("brave-origin")),
     bind(SUPER | SHIFT | ALT, c.XKB_KEY_B,      spawn("brave-origin --incognito")),
     bind(SUPER,               c.XKB_KEY_space,  spawn("noctalia msg panel-toggle launcher")),
