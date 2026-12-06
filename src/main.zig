@@ -95,7 +95,7 @@ const Monitor = struct {
     full_area: dwindle.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
     usable_area: dwindle.Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
     active_ws: usize = 0,
-    trees: [cfg.workspace_count]dwindle.Tree = @splat(.{ .default_ratio = cfg.default_split_ratio }),
+    trees: [cfg.workspace_count]dwindle.Tree = @splat(.{}),
     ws_group: *c.wlr_ext_workspace_group_handle_v1,
     ws_handles: [cfg.workspace_count]*c.wlr_ext_workspace_handle_v1 = undefined,
 
@@ -297,11 +297,23 @@ fn applyClientGeometry(cl: *Client, rect: dwindle.Rect) void {
     const cw = @max(1, rect.w - bp * 2);
     const ch = @max(1, rect.h - bp * 2);
 
+    var geo_x: i32 = 0;
+    var geo_y: i32 = 0;
+    if (cl.kind == .xdg) {
+        const g = cl.kind.xdg.base.*.geometry;
+        geo_x = g.x;
+        geo_y = g.y;
+    }
+
     if (cl.surface_tree) |st| {
-        c.wlr_scene_node_set_position(&st.node, bp, bp);
+        c.wlr_scene_node_set_position(&st.node, bp - geo_x, bp - geo_y);
         if (!cl.unmanaged) {
-            var clip = c.wlr_box{ .x = 0, .y = 0, .width = cw, .height = ch };
-            c.wlr_scene_subsurface_tree_set_clip(&st.node, &clip);
+            if (cl.fullscreen) {
+                c.wlr_scene_subsurface_tree_set_clip(&st.node, null);
+            } else {
+                var clip = c.wlr_box{ .x = geo_x, .y = geo_y, .width = cw, .height = ch };
+                c.wlr_scene_subsurface_tree_set_clip(&st.node, &clip);
+            }
         }
     }
 
@@ -332,7 +344,14 @@ fn applyClientGeometry(cl: *Client, rect: dwindle.Rect) void {
 
     switch (cl.kind) {
         .xdg => |tl| {
-            if (tl.base.*.initialized) _ = c.wlr_xdg_toplevel_set_size(tl, cw, ch);
+            if (tl.base.*.initialized) {
+                const tiled_edges: u32 = if (!cl.floating and !cl.fullscreen)
+                    (c.WLR_EDGE_TOP | c.WLR_EDGE_BOTTOM | c.WLR_EDGE_LEFT | c.WLR_EDGE_RIGHT)
+                else
+                    0;
+                _ = c.wlr_xdg_toplevel_set_tiled(tl, tiled_edges);
+                _ = c.wlr_xdg_toplevel_set_size(tl, cw, ch);
+            }
         },
         .xwayland => |xs| {
             c.wlr_xwayland_surface_configure(xs, @intCast(rect.x + bp), @intCast(rect.y + bp), @intCast(cw), @intCast(ch));
@@ -345,6 +364,20 @@ fn findClientById(server: *Server, id: usize) ?*Client {
         if (cl.id() == id) return cl;
     }
     return null;
+}
+
+fn syncExtWorkspaces(mon: *Monitor) void {
+    var occupied: [cfg.workspace_count]bool = @splat(false);
+    for (mon.server.clients.items) |cl| {
+        if (cl.mapped and !cl.unmanaged and cl.monitor == mon and cl.workspace < cfg.workspace_count) {
+            occupied[cl.workspace] = true;
+        }
+    }
+    for (0..cfg.workspace_count) |ws| {
+        const active = (ws == mon.active_ws);
+        c.wlr_ext_workspace_handle_v1_set_active(mon.ws_handles[ws], active);
+        c.wlr_ext_workspace_handle_v1_set_hidden(mon.ws_handles[ws], !active and !occupied[ws]);
+    }
 }
 
 fn arrangeMonitor(mon: *Monitor) void {
@@ -387,13 +420,12 @@ fn arrangeMonitor(mon: *Monitor) void {
             }
         }
     }
+    syncExtWorkspaces(mon);
 }
 
 fn switchWorkspace(mon: *Monitor, ws: usize) void {
     if (ws >= cfg.workspace_count or mon.active_ws == ws) return;
-    c.wlr_ext_workspace_handle_v1_set_active(mon.ws_handles[mon.active_ws], false);
     mon.active_ws = ws;
-    c.wlr_ext_workspace_handle_v1_set_active(mon.ws_handles[mon.active_ws], true);
     arrangeMonitor(mon);
 
     // Focus top client on the new workspace if any
@@ -847,6 +879,18 @@ fn onXdgCommit(listener: [*c]c.wl_listener, _: ?*anyopaque) callconv(.c) void {
             _ = c.wlr_xdg_toplevel_decoration_v1_set_mode(d, c.WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
         }
         _ = c.wlr_xdg_toplevel_set_size(tl, 0, 0);
+    } else if (cl.mapped and !cl.unmanaged) {
+        if (cl.surface_tree) |st| {
+            const bp: i32 = if (cl.fullscreen or cl.geom.w <= cfg.border_px * 2 or cl.geom.h <= cfg.border_px * 2) 0 else cfg.border_px;
+            const g = tl.base.*.geometry;
+            c.wlr_scene_node_set_position(&st.node, bp - g.x, bp - g.y);
+            if (!cl.fullscreen) {
+                const cw = @max(1, cl.geom.w - bp * 2);
+                const ch = @max(1, cl.geom.h - bp * 2);
+                var clip = c.wlr_box{ .x = g.x, .y = g.y, .width = cw, .height = ch };
+                c.wlr_scene_subsurface_tree_set_clip(&st.node, &clip);
+            }
+        }
     }
 }
 
@@ -1251,6 +1295,31 @@ fn onLayerDestroy(listener: [*c]c.wl_listener, _: ?*anyopaque) callconv(.c) void
 // Output & ext-workspace Handlers
 // ============================================================================
 
+fn findOutputMode(wlr_output: *c.wlr_output, width: i32, height: i32, hz: i32) ?*c.wlr_output_mode {
+    const head = &wlr_output.modes;
+    if (c.wl_list_empty(head) != 0) return null;
+
+    const target_mhz: i32 = hz * 1000;
+    var best: ?*c.wlr_output_mode = null;
+    var best_diff: i64 = std.math.maxInt(i64);
+
+    var link = head.next;
+    while (link != head) : (link = link.*.next) {
+        const mode: *c.wlr_output_mode = @fieldParentPtr("link", @as(*c.wl_list, @ptrCast(link)));
+        if (mode.width != width or mode.height != height) continue;
+        if (hz > 0) {
+            const diff: i64 = @intCast(@abs(@as(i64, mode.refresh) - @as(i64, target_mhz)));
+            if (diff < best_diff) {
+                best_diff = diff;
+                best = mode;
+            }
+        } else {
+            if (best == null or mode.refresh > best.?.refresh) best = mode;
+        }
+    }
+    return best;
+}
+
 fn onNewOutput(listener: [*c]c.wl_listener, data: ?*anyopaque) callconv(.c) void {
     const server: *Server = @fieldParentPtr("new_output", @as(*c.wl_listener, @ptrCast(listener)));
     const wlr_output: *c.wlr_output = @ptrCast(@alignCast(data orelse return));
@@ -1273,7 +1342,13 @@ fn onNewOutput(listener: [*c]c.wl_listener, data: ?*anyopaque) callconv(.c) void
 
     if (matched_rule) |rule| {
         if (rule.width > 0 and rule.height > 0) {
-            c.wlr_output_state_set_custom_mode(&state, rule.width, rule.height, rule.hz * 1000);
+            if (findOutputMode(wlr_output, rule.width, rule.height, rule.hz)) |mode| {
+                c.wlr_output_state_set_mode(&state, mode);
+            } else if (c.wl_list_empty(&wlr_output.modes) != 0) {
+                c.wlr_output_state_set_custom_mode(&state, rule.width, rule.height, rule.hz * 1000);
+            } else if (c.wlr_output_preferred_mode(wlr_output)) |mode| {
+                c.wlr_output_state_set_mode(&state, mode);
+            }
         } else if (c.wlr_output_preferred_mode(wlr_output)) |mode| {
             c.wlr_output_state_set_mode(&state, mode);
         }
@@ -1284,7 +1359,12 @@ fn onNewOutput(listener: [*c]c.wl_listener, data: ?*anyopaque) callconv(.c) void
         c.wlr_output_state_set_custom_mode(&state, 1280, 720, 60000);
     }
 
-    _ = c.wlr_output_commit_state(wlr_output, &state);
+    if (!c.wlr_output_commit_state(wlr_output, &state)) {
+        if (c.wlr_output_preferred_mode(wlr_output)) |mode| {
+            c.wlr_output_state_set_mode(&state, mode);
+            _ = c.wlr_output_commit_state(wlr_output, &state);
+        }
+    }
 
     const layout_out = if (matched_rule) |rule| blk: {
         if (rule.pos) |p| break :blk c.wlr_output_layout_add(server.output_layout, wlr_output, p[0], p[1]);
@@ -1310,10 +1390,13 @@ fn onNewOutput(listener: [*c]c.wl_listener, data: ?*anyopaque) callconv(.c) void
 
     const ws_names = [_][:0]const u8{ "1", "2", "3", "4", "5", "6", "7", "8", "9", "10" };
     for (0..cfg.workspace_count) |i| {
+        mon.trees[i].default_ratio = cfg.default_split_ratio;
         const name_z: [:0]const u8 = if (i < ws_names.len) ws_names[i] else "0";
+        const id_z = std.fmt.allocPrintSentinel(alloc, "{s}:{s}", .{ out_name, name_z }, 0) catch name_z;
+        defer if (id_z.ptr != name_z.ptr) alloc.free(id_z);
         const wsh = c.wlr_ext_workspace_handle_v1_create(
             server.ext_ws_mgr,
-            name_z.ptr,
+            id_z.ptr,
             c.EXT_WORKSPACE_HANDLE_V1_WORKSPACE_CAPABILITIES_ACTIVATE,
         ).?;
         c.wlr_ext_workspace_handle_v1_set_name(wsh, name_z.ptr);
@@ -1321,6 +1404,7 @@ fn onNewOutput(listener: [*c]c.wl_listener, data: ?*anyopaque) callconv(.c) void
         const coord: [1]u32 = .{@intCast(i)};
         c.wlr_ext_workspace_handle_v1_set_coordinates(wsh, &coord, 1);
         c.wlr_ext_workspace_handle_v1_set_active(wsh, i == 0);
+        c.wlr_ext_workspace_handle_v1_set_hidden(wsh, i != 0);
         wsh.*.data = mon;
         mon.ws_handles[i] = wsh;
     }
@@ -1763,6 +1847,7 @@ pub fn main() !void {
     c.wlr_log_init(c.WLR_ERROR, null);
     _ = c.signal(c.SIGCHLD, sigchldHandler);
     _ = c.signal(c.SIGPIPE, c.SIG_IGN);
+    cfg.load(alloc);
 
     const nested = (c.getenv("WAYLAND_DISPLAY") != null or c.getenv("DISPLAY") != null);
 
@@ -1773,7 +1858,7 @@ pub fn main() !void {
     var session: ?*c.wlr_session = null;
     const backend = c.wlr_backend_autocreate(event_loop, @ptrCast(&session)) orelse return error.BackendFailed;
     const renderer = c.wlr_renderer_autocreate(backend) orelse return error.RendererFailed;
-    _ = c.wlr_renderer_init_wl_display(renderer, display);
+    _ = c.wlr_renderer_init_wl_shm(renderer, display);
     const wlr_alloc = c.wlr_allocator_autocreate(backend, renderer) orelse return error.AllocatorFailed;
 
     const compositor = c.wlr_compositor_create(display, 5, renderer) orelse return error.CompositorFailed;
@@ -1790,6 +1875,16 @@ pub fn main() !void {
     _ = c.wlr_xdg_output_manager_v1_create(display, output_layout);
     const scene = c.wlr_scene_create() orelse return error.SceneFailed;
     const scene_layout = c.wlr_scene_attach_output_layout(scene, output_layout) orelse return error.SceneLayoutFailed;
+
+    if (c.wlr_renderer_get_texture_formats(renderer, c.WLR_BUFFER_CAP_DMABUF) != null) {
+        if (c.wlr_linux_dmabuf_v1_create_with_renderer(display, 4, renderer)) |dmabuf| {
+            c.wlr_scene_set_linux_dmabuf_v1(scene, dmabuf);
+        }
+    }
+    const drm_fd = c.wlr_renderer_get_drm_fd(renderer);
+    if (drm_fd >= 0 and renderer.*.features.timeline and backend.*.features.timeline) {
+        _ = c.wlr_linux_drm_syncobj_manager_v1_create(display, 1, drm_fd);
+    }
 
     var layers: [7]*c.wlr_scene_tree = undefined;
     for (0..7) |i| layers[i] = c.wlr_scene_tree_create(&scene.*.tree) orelse return error.SceneTreeFailed;

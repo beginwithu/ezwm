@@ -39,14 +39,14 @@ You can also install to a custom prefix or uninstall later:
 
 ## Configuration
 
-`ezwm` follows the suckless compile-time configuration model. Edit [src/config.zig](src/config.zig) and rebuild:
+On first run, `ezwm` automatically creates `~/.config/ezwm/ezwm.conf` using a plain `key = value` format (no Lua or external parser dependencies). Edit `~/.config/ezwm/ezwm.conf` and restart `ezwm` to apply changes, or edit the compile-time defaults in [src/config.zig](src/config.zig) and rebuild:
 
 ```sh
 zig build -Doptimize=ReleaseFast
 ./install.sh --no-build
 ```
 
-`src/config.zig` controls:
+Both `~/.config/ezwm/ezwm.conf` and `src/config.zig` control:
 
 - gaps, border width, border colors, and background color
 - keyboard layout, repeat rate/delay, mouse acceleration, and touchpad options
