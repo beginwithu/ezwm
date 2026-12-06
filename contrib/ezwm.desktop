@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=ezwm
-Comment=Lightweight Wayland window manager written in Rust
+Comment=Minimal Wayland tiling window manager written in Zig
 Exec=ezwm
 Type=Application
 DesktopNames=ezwm

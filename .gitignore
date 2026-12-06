@@ -1,8 +1,6 @@
-# Rust / Cargo build artifacts
-# Cargo.lock is tracked intentionally for reproducible binary builds.
-/target/
-**/*.rs.bk
-*.pdb
+# Zig build artifacts
+/.zig-cache/
+/zig-out/
 
 # Logs, crash dumps, and profiling outputs
 *.log

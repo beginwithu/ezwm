@@ -5,20 +5,20 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="${PREFIX:-/usr/local}"
 WAYLAND_SESSIONS_DIR="${WAYLAND_SESSIONS_DIR:-/usr/share/wayland-sessions}"
 BUILD=1
-FORCE_CONFIG=0
+FORCE_PORTAL=0
 UNINSTALL=0
 
 usage() {
     cat <<'EOF'
 Usage: ./install.sh [OPTIONS]
 
-Build and install ezwm, its Wayland session desktop entry, and the default
-configuration file (~/.config/ezwm/ezwm.lua).
+Build and install ezwm, its Wayland session desktop entry, and the
+xdg-desktop-portal config (~/.config/xdg-desktop-portal/ezwm-portals.conf).
 
 Options:
   --prefix DIR       Install binary under DIR/bin (default: /usr/local)
-  --no-build         Skip `cargo build --release` and use existing binary
-  --force-config     Overwrite an existing ~/.config/ezwm/ezwm.lua
+  --no-build         Skip `zig build -Doptimize=ReleaseFast` and use existing binary
+  --force-portal     Overwrite an existing ezwm-portals.conf
   --uninstall        Remove the installed binary and desktop entry
   -h, --help         Show this help message
 
@@ -46,8 +46,8 @@ while [[ $# -gt 0 ]]; do
             BUILD=0
             shift
             ;;
-        --force-config)
-            FORCE_CONFIG=1
+        --force-portal)
+            FORCE_PORTAL=1
             shift
             ;;
         --uninstall)
@@ -115,7 +115,6 @@ resolve_user_config_dir() {
 BIN_DST="$PREFIX/bin/ezwm"
 DESKTOP_DST="$WAYLAND_SESSIONS_DIR/ezwm.desktop"
 USER_CONFIG_DIR="$(resolve_user_config_dir)"
-CONFIG_DST="$USER_CONFIG_DIR/ezwm/ezwm.lua"
 PORTAL_DST="$USER_CONFIG_DIR/xdg-desktop-portal/ezwm-portals.conf"
 
 if [[ "$UNINSTALL" -eq 1 ]]; then
@@ -132,27 +131,24 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     else
         echo "Skipped $DESKTOP_DST (not found)"
     fi
-
-    echo "Kept user config at $CONFIG_DST (remove manually if no longer needed)"
     exit 0
 fi
 
-BIN_SRC="$SCRIPT_DIR/target/release/ezwm"
+BIN_SRC="$SCRIPT_DIR/zig-out/bin/ezwm"
 DESKTOP_SRC="$SCRIPT_DIR/contrib/ezwm.desktop"
-CONFIG_SRC="$SCRIPT_DIR/config/ezwm.lua"
 PORTAL_SRC="$SCRIPT_DIR/contrib/ezwm-portals.conf"
 
 if [[ "$BUILD" -eq 1 ]]; then
     if [[ "${EUID:-$(id -u)}" -eq 0 && -n "${SUDO_USER:-}" ]]; then
         echo "Building ezwm release binary as $SUDO_USER..."
-        sudo -u "$SUDO_USER" env PATH="$PATH" cargo build --release --manifest-path "$SCRIPT_DIR/Cargo.toml"
+        sudo -u "$SUDO_USER" env PATH="$PATH" zig build --build-file "$SCRIPT_DIR/build.zig" -Doptimize=ReleaseFast
     else
-        if ! command -v cargo >/dev/null 2>&1; then
-            echo "error: cargo not found in PATH. Install Rust via rustup first." >&2
+        if ! command -v zig >/dev/null 2>&1; then
+            echo "error: zig not found in PATH. Install Zig first." >&2
             exit 1
         fi
         echo "Building ezwm release binary..."
-        cargo build --release --manifest-path "$SCRIPT_DIR/Cargo.toml"
+        (cd "$SCRIPT_DIR" && zig build -Doptimize=ReleaseFast)
     fi
 fi
 
@@ -167,17 +163,7 @@ run_priv "$BIN_DST" install -Dm755 "$BIN_SRC" "$BIN_DST"
 echo "Installing Wayland session entry to $DESKTOP_DST..."
 run_priv "$DESKTOP_DST" install -Dm644 "$DESKTOP_SRC" "$DESKTOP_DST"
 
-if [[ -f "$CONFIG_DST" && "$FORCE_CONFIG" -eq 0 ]]; then
-    echo "Kept existing config at $CONFIG_DST (use --force-config to overwrite)"
-else
-    echo "Installing default config to $CONFIG_DST..."
-    install -Dm644 "$CONFIG_SRC" "$CONFIG_DST"
-    if [[ "${EUID:-$(id -u)}" -eq 0 && -n "${SUDO_USER:-}" ]]; then
-        chown -R "$SUDO_USER:$(id -gn "$SUDO_USER")" "$(dirname "$CONFIG_DST")"
-    fi
-fi
-
-if [[ -f "$PORTAL_DST" && "$FORCE_CONFIG" -eq 0 ]]; then
+if [[ -f "$PORTAL_DST" && "$FORCE_PORTAL" -eq 0 ]]; then
     echo "Kept existing portal config at $PORTAL_DST"
 else
     echo "Installing xdg-desktop-portal config to $PORTAL_DST..."
