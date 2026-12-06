@@ -244,21 +244,33 @@ fn splitRect(area: Rect, dir: Split, ratio: f32, gap: i32) [2]Rect {
     const clamped = std.math.clamp(ratio, 0.1, 0.9);
     switch (dir) {
         .horizontal => {
-            const avail = @max(2, area.w - gap);
-            const w1: i32 = @max(1, @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(avail)) * clamped))));
-            const w2: i32 = @max(1, avail - w1);
+            if (area.w <= 1) return .{ area, area };
+            const eff_gap: i32 = if (area.w >= gap + 2) gap else 0;
+            const avail: i32 = area.w - eff_gap;
+            const w1: i32 = std.math.clamp(
+                @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(avail)) * clamped))),
+                1,
+                avail - 1,
+            );
+            const w2: i32 = avail - w1;
             return .{
                 .{ .x = area.x, .y = area.y, .w = w1, .h = area.h },
-                .{ .x = area.x + w1 + gap, .y = area.y, .w = w2, .h = area.h },
+                .{ .x = area.x + w1 + eff_gap, .y = area.y, .w = w2, .h = area.h },
             };
         },
         .vertical => {
-            const avail = @max(2, area.h - gap);
-            const h1: i32 = @max(1, @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(avail)) * clamped))));
-            const h2: i32 = @max(1, avail - h1);
+            if (area.h <= 1) return .{ area, area };
+            const eff_gap: i32 = if (area.h >= gap + 2) gap else 0;
+            const avail: i32 = area.h - eff_gap;
+            const h1: i32 = std.math.clamp(
+                @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(avail)) * clamped))),
+                1,
+                avail - 1,
+            );
+            const h2: i32 = avail - h1;
             return .{
                 .{ .x = area.x, .y = area.y, .w = area.w, .h = h1 },
-                .{ .x = area.x, .y = area.y + h1 + gap, .w = area.w, .h = h2 },
+                .{ .x = area.x, .y = area.y + h1 + eff_gap, .w = area.w, .h = h2 },
             };
         },
     }
@@ -353,4 +365,34 @@ test "dwindle insert, smart split, toggle, swap, remove" {
     try std.testing.expect(tree.remove(alloc, 3));
     try std.testing.expect(tree.remove(alloc, 1));
     try std.testing.expect(tree.root == null);
+}
+
+test "dwindle never overflows screen bounds with many windows" {
+    const alloc = std.testing.allocator;
+    var tree: Tree = .{};
+    defer tree.deinit(alloc);
+
+    const screen = Rect{ .x = 0, .y = 0, .w = 800, .h = 600 };
+    const gaps_in: i32 = 5;
+    const gaps_out: i32 = 10;
+
+    var prev: ?usize = null;
+    for (1..26) |i| {
+        try tree.insert(alloc, i, prev, screen);
+        prev = i;
+    }
+
+    var rects = try tree.computeGeometries(alloc, screen, gaps_in, gaps_out);
+    defer rects.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 25), rects.items.len);
+
+    for (rects.items) |cr| {
+        const r = cr.rect;
+        try std.testing.expect(r.w >= 1);
+        try std.testing.expect(r.h >= 1);
+        try std.testing.expect(r.x >= screen.x + gaps_out);
+        try std.testing.expect(r.y >= screen.y + gaps_out);
+        try std.testing.expect(r.x + r.w <= screen.x + screen.w - gaps_out);
+        try std.testing.expect(r.y + r.h <= screen.y + screen.h - gaps_out);
+    }
 }

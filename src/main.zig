@@ -293,31 +293,40 @@ fn applyClientGeometry(cl: *Client, rect: dwindle.Rect) void {
     const tree = cl.scene_tree orelse return;
     c.wlr_scene_node_set_position(&tree.node, rect.x, rect.y);
 
-    const bp: i32 = if (cl.fullscreen or cl.unmanaged) 0 else cfg.border_px;
+    const bp: i32 = if (cl.fullscreen or cl.unmanaged or rect.w <= cfg.border_px * 2 or rect.h <= cfg.border_px * 2) 0 else cfg.border_px;
     const cw = @max(1, rect.w - bp * 2);
     const ch = @max(1, rect.h - bp * 2);
 
     if (cl.surface_tree) |st| {
         c.wlr_scene_node_set_position(&st.node, bp, bp);
+        if (!cl.unmanaged) {
+            var clip = c.wlr_box{ .x = 0, .y = 0, .width = cw, .height = ch };
+            c.wlr_scene_subsurface_tree_set_clip(&st.node, &clip);
+        }
     }
 
     // 0: top, 1: bottom, 2: left, 3: right
-    if (!cl.unmanaged and bp > 0) {
-        if (cl.borders[0]) |r| {
-            c.wlr_scene_node_set_position(&r.node, 0, 0);
-            c.wlr_scene_rect_set_size(r, rect.w, bp);
+    if (!cl.unmanaged) {
+        for (cl.borders) |maybe_r| {
+            if (maybe_r) |r| c.wlr_scene_node_set_enabled(&r.node, bp > 0);
         }
-        if (cl.borders[1]) |r| {
-            c.wlr_scene_node_set_position(&r.node, 0, rect.h - bp);
-            c.wlr_scene_rect_set_size(r, rect.w, bp);
-        }
-        if (cl.borders[2]) |r| {
-            c.wlr_scene_node_set_position(&r.node, 0, bp);
-            c.wlr_scene_rect_set_size(r, bp, ch);
-        }
-        if (cl.borders[3]) |r| {
-            c.wlr_scene_node_set_position(&r.node, rect.w - bp, bp);
-            c.wlr_scene_rect_set_size(r, bp, ch);
+        if (bp > 0) {
+            if (cl.borders[0]) |r| {
+                c.wlr_scene_node_set_position(&r.node, 0, 0);
+                c.wlr_scene_rect_set_size(r, rect.w, bp);
+            }
+            if (cl.borders[1]) |r| {
+                c.wlr_scene_node_set_position(&r.node, 0, rect.h - bp);
+                c.wlr_scene_rect_set_size(r, rect.w, bp);
+            }
+            if (cl.borders[2]) |r| {
+                c.wlr_scene_node_set_position(&r.node, 0, bp);
+                c.wlr_scene_rect_set_size(r, bp, ch);
+            }
+            if (cl.borders[3]) |r| {
+                c.wlr_scene_node_set_position(&r.node, rect.w - bp, bp);
+                c.wlr_scene_rect_set_size(r, bp, ch);
+            }
         }
     }
 
