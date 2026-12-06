@@ -512,8 +512,10 @@ fn applyWindowRules(cl: *Client) void {
         if (rule.workspace) |ws| {
             if (ws < cfg.workspace_count) cl.workspace = ws;
         }
-        if (rule.width > 0) cl.geom.w = rule.width;
-        if (rule.height > 0) cl.geom.h = rule.height;
+        if (rule.size) |sz| {
+            if (sz[0] > 0) cl.geom.w = sz[0];
+            if (sz[1] > 0) cl.geom.h = sz[1];
+        }
     }
 }
 
@@ -1271,7 +1273,7 @@ fn onNewOutput(listener: [*c]c.wl_listener, data: ?*anyopaque) callconv(.c) void
 
     if (matched_rule) |rule| {
         if (rule.width > 0 and rule.height > 0) {
-            c.wlr_output_state_set_custom_mode(&state, rule.width, rule.height, rule.refresh_mhz);
+            c.wlr_output_state_set_custom_mode(&state, rule.width, rule.height, rule.hz * 1000);
         } else if (c.wlr_output_preferred_mode(wlr_output)) |mode| {
             c.wlr_output_state_set_mode(&state, mode);
         }
@@ -1285,7 +1287,7 @@ fn onNewOutput(listener: [*c]c.wl_listener, data: ?*anyopaque) callconv(.c) void
     _ = c.wlr_output_commit_state(wlr_output, &state);
 
     const layout_out = if (matched_rule) |rule| blk: {
-        if (!rule.auto_pos) break :blk c.wlr_output_layout_add(server.output_layout, wlr_output, rule.x, rule.y);
+        if (rule.pos) |p| break :blk c.wlr_output_layout_add(server.output_layout, wlr_output, p[0], p[1]);
         break :blk c.wlr_output_layout_add_auto(server.output_layout, wlr_output);
     } else c.wlr_output_layout_add_auto(server.output_layout, wlr_output);
 
@@ -1491,7 +1493,7 @@ fn onKeyboardModifiers(listener: [*c]c.wl_listener, _: ?*anyopaque) callconv(.c)
 }
 
 fn matchKeybind(server: *Server, raw_mods: u32, sym: u32) bool {
-    const mask = cfg.MOD_SUPER | cfg.MOD_SHIFT | cfg.MOD_ALT | cfg.MOD_CTRL;
+    const mask = cfg.SUPER | cfg.SHIFT | cfg.ALT | cfg.CTRL;
     const mods = raw_mods & mask;
 
     // VT switching (Ctrl + Alt + F1..F12)
@@ -1509,8 +1511,8 @@ fn matchKeybind(server: *Server, raw_mods: u32, sym: u32) bool {
             return true;
         }
         // In nested mode, allow Alt to act as Super
-        if (server.nested and (kb.mod & cfg.MOD_SUPER) != 0 and (kb.mod & cfg.MOD_ALT) == 0) {
-            const alt_mod = (kb.mod & ~cfg.MOD_SUPER) | cfg.MOD_ALT;
+        if (server.nested and (kb.mod & cfg.SUPER) != 0 and (kb.mod & cfg.ALT) == 0) {
+            const alt_mod = (kb.mod & ~cfg.SUPER) | cfg.ALT;
             if (mods == alt_mod) {
                 dispatchAction(server, kb.action);
                 return true;
@@ -1645,8 +1647,8 @@ fn onCursorMotionAbs(listener: [*c]c.wl_listener, data: ?*anyopaque) callconv(.c
 fn superPressed(server: *Server) bool {
     const kbd = c.wlr_seat_get_keyboard(server.seat) orelse return false;
     const mods = c.wlr_keyboard_get_modifiers(kbd);
-    if ((mods & cfg.MOD_SUPER) != 0) return true;
-    if (server.nested and (mods & cfg.MOD_ALT) != 0) return true;
+    if ((mods & cfg.SUPER) != 0) return true;
+    if (server.nested and (mods & cfg.ALT) != 0) return true;
     return false;
 }
 
