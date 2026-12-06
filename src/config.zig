@@ -59,7 +59,7 @@ pub const env = [_]EnvVar{
 
 // Startup commands (run once via /bin/sh -c)
 pub const exec_once = [_][:0]const u8{
-    // "qs -c noctalia-shell",
+    "noctalia",
 };
 
 // Optional monitor overrides (leave empty for automatic preferred mode & layout)
@@ -75,7 +75,7 @@ pub const MonitorRule = struct {
 };
 
 pub const monitors = [_]MonitorRule{
-    // .{ .name = "HDMI-A-1", .width = 1920, .height = 1080, .refresh_mhz = 100000, .x = 0, .y = 0, .scale = 1.0, .auto_pos = false },
+    .{ .name = "HDMI-A-1", .width = 1920, .height = 1080, .refresh_mhz = 100000, .x = 0, .y = 0, .scale = 1.0, .auto_pos = false },
 };
 
 // Window rules (simple substring match on app_id / title; null matches any)
@@ -122,9 +122,10 @@ pub const KeyBind = struct {
 pub const keys = [_]KeyBind{
     // Applications
     .{ .mod = MOD_SUPER, .sym = c.XKB_KEY_Return, .action = .{ .spawn = "foot" } },
-    .{ .mod = MOD_SUPER, .sym = c.XKB_KEY_e, .action = .{ .spawn = "nautilus" } },
+    .{ .mod = MOD_SUPER, .sym = c.XKB_KEY_e, .action = .{ .spawn = "dolphin" } },
     .{ .mod = MOD_SUPER | MOD_SHIFT, .sym = c.XKB_KEY_B, .action = .{ .spawn = "brave-origin" } },
     .{ .mod = MOD_SUPER | MOD_SHIFT | MOD_ALT, .sym = c.XKB_KEY_B, .action = .{ .spawn = "brave-origin --incognito" } },
+    .{ .mod = MOD_SUPER, .sym = c.XKB_KEY_space, .action = .{ .spawn = "noctalia msg panel-toggle launcher" } },
 
     // Window management
     .{ .mod = MOD_SUPER, .sym = c.XKB_KEY_q, .action = .close },
